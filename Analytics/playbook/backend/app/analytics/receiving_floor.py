@@ -88,6 +88,8 @@ class _Index:
         self.stats: dict[tuple[str, str], _StatRow] = {}
         # (game_id, team, normalized name) -> player ids with a stat row there
         by_name: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+        # (season, team, normalized name) -> player ids with any stat row there
+        by_season_name: dict[tuple[int, str, str], set[str]] = defaultdict(set)
         rows = session.execute(
             select(PlayerGameStat.game_id, PlayerGameStat.player_id, PlayerGameStat.team,
                    PlayerGameStat.rec_yds, PlayerGameStat.receptions, Player)
@@ -97,31 +99,66 @@ class _Index:
                    Game.phase == "reg", Game.status == "final")
         )
         for game_id, pid, team, yds, rec, player in rows:
+            key = _norm_name(player.name)
             self.players[pid] = player
             self.stats[(game_id, pid)] = _StatRow(game_id, pid, team, int(yds or 0), int(rec or 0))
-            by_name[(game_id, team, _norm_name(player.name))].add(pid)
+            by_name[(game_id, team, key)].add(pid)
+            by_season_name[(self.games[game_id].season, team, key)].add(pid)
 
         # A name shared by two players on one team in one game cannot be joined.
         self.ambiguous: set[tuple[str, str]] = {
             (gid, pid) for (gid, _, _), pids in by_name.items() if len(pids) > 1 for pid in pids
         }
 
-        played: dict[str, list[_Played]] = defaultdict(list)
         snaps = session.execute(
             select(SnapCount.game_id, SnapCount.player_name, SnapCount.team,
-                   SnapCount.offense_snaps, SnapCount.offense_pct)
+                   SnapCount.position, SnapCount.offense_pct)
             .join(Game, Game.id == SnapCount.game_id)
             .where(Game.season >= first_season, Game.season <= last_season,
                    Game.phase == "reg", Game.status == "final", SnapCount.offense_snaps > 0)
-        )
-        for game_id, name, team, _, pct in snaps:
-            pids = by_name.get((game_id, team, _norm_name(name)))
-            if not pids or len(pids) != 1:
+        ).all()
+        # Two snap rows that normalize to one name on one team cannot be told apart.
+        snap_keys = Counter((gid, team, _norm_name(name)) for gid, name, team, _, _ in snaps)
+
+        played_by_key: dict[tuple[str, str], _Played] = {}
+        dup_played: set[tuple[str, str]] = set()
+        self.synthesized = 0
+        for game_id, name, team, position, pct in snaps:
+            key = (game_id, team, _norm_name(name))
+            if snap_keys[key] > 1:
+                self.ambiguous.update((game_id, pid) for pid in by_name.get(key, ()))
                 continue
-            (pid,) = pids
             g = self.games[game_id]
-            played[pid].append(_Played((g.season, g.week), game_id, float(pct or 0.0),
-                                       self.stats[(game_id, pid)].yards))
+            pids = by_name.get(key)
+            if pids:
+                if len(pids) != 1:
+                    continue
+                (pid,) = pids
+            else:
+                # Played but no stat row: a zero-stat game for a known receiver.
+                if position not in RECEIVER_POSITIONS:
+                    continue
+                season_pids = by_season_name.get((g.season, team, key[2]))
+                if not season_pids or len(season_pids) != 1:
+                    continue
+                (pid,) = season_pids
+                if (game_id, pid) in self.stats:
+                    continue
+                self.stats[(game_id, pid)] = _StatRow(game_id, pid, team, 0, 0)
+                self.synthesized += 1
+            pkey = (pid, game_id)
+            if pkey in played_by_key:
+                dup_played.add(pkey)
+                continue
+            played_by_key[pkey] = _Played((g.season, g.week), game_id, float(pct or 0.0),
+                                          self.stats[(game_id, pid)].yards)
+        for pkey in dup_played:
+            del played_by_key[pkey]
+            self.ambiguous.add((pkey[1], pkey[0]))
+
+        played: dict[str, list[_Played]] = defaultdict(list)
+        for (pid, _), entry in played_by_key.items():
+            played[pid].append(entry)
         for lst in played.values():
             lst.sort(key=lambda p: p.order)
         self.played = dict(played)
@@ -199,10 +236,12 @@ class _Index:
                      if p.defteam == opp]
         off_zones = _aggregate_pass_zones(off_plays, is_defense=False, player_names={})
         def_zones = _aggregate_pass_zones(def_plays, is_defense=True, player_names={})
+        # Stricter than the Heat map: a zone either side has no sample in scores 0.
         scores = [
             float(calculate_favorability(oz["epa_avg"], oz["success_rate"], dz["epa_avg"],
                                          dz["success_rate"], oz["attempts"],
                                          dz["attempts"])["score"])
+            if oz["attempts"] and dz["attempts"] else 0.0
             for oz, dz in zip(off_zones, def_zones)
         ]
         self._zone_cache[key] = scores
@@ -279,6 +318,10 @@ def build_upcoming(session: Session, season: int) -> list[Example]:
         if latest.order >= (season, next_week):
             continue
         team = idx.stats[(latest.game_id, pid)].team
+        # He must have played in his team's latest completed game.
+        team_games = idx.team_games.get((season, team))
+        if not team_games or team_games[-1].id != latest.game_id:
+            continue
         game = scheduled.get(team)
         if game is None:
             continue
