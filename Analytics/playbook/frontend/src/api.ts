@@ -336,6 +336,7 @@ export interface ReceivingFloorReceiver {
   floor: number | null
   yard_probs: Record<string, number>
   catch_probs: Record<string, number>
+  slot?: number
 }
 export interface ReceivingFloorGame {
   game_id: string
