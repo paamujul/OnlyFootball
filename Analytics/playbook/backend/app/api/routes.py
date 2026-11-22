@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
@@ -164,7 +165,8 @@ def heatmap_team(response: Response, team: str, season: int, phase: str,
 # --- data modeling --------------------------------------------------------
 
 @router.get("/modeling/receiving-floor")
-def modeling_receiving_floor(response: Response, season: int, phase: str = "reg",
+def modeling_receiving_floor(response: Response, season: int,
+                             phase: Literal["reg", "pre", "post"] = "reg",
                              db: Session = Depends(get_db)):
     """Safe receiving-yards floors for the next scheduled week."""
     response.headers["Cache-Control"] = f"public, max-age={CACHE_SECONDS}"

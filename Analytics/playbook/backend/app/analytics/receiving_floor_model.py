@@ -31,6 +31,7 @@ YARD_THRESHOLDS = tuple(range(10, 101, 10))
 CATCH_THRESHOLDS = tuple(range(2, 9))
 CUTOFF_LADDER = (0.90, 0.93, 0.95, 0.97)
 TARGET_HIT_RATE = 0.90
+MIN_FLOOR_GAMES = 30  # realized floor sample needed before the label can say safe
 # (train seasons, tune season, test season)
 BACKTEST_WINDOWS = (
     (tuple(range(2021, 2023)), 2023, 2024),
@@ -214,22 +215,37 @@ def clear_floor_cache() -> None:
     _floor_cache.clear()
 
 
-def _examples_for(session: Session, season: int) -> list[Example]:
-    def build() -> list[Example]:
-        first = session.scalar(select(func.min(Game.season)).where(Game.phase == "reg"))
-        if first is None or first > season:
-            return []
-        return build_examples(session, range(first, season + 1))
-    return _floor_cache.get_or_set(("rf_examples", season), build)
+def season_bounds(session: Session) -> tuple[int, int] | None:
+    """(first, latest) season holding regular-season games, or None."""
+    lo, hi = session.execute(
+        select(func.min(Game.season), func.max(Game.season)).where(Game.phase == "reg")
+    ).one()
+    return None if lo is None else (lo, hi)
+
+
+def _all_examples(session: Session, first: int, latest: int) -> list[Example]:
+    """One build over the whole history; features only use earlier games, so a
+    season-s view is just the rows with season <= s."""
+    return _floor_cache.get_or_set(
+        ("rf_examples",), lambda: build_examples(session, range(first, latest + 1)))
+
+
+def _examples_for(session: Session, season: int, bounds: tuple[int, int]) -> list[Example]:
+    return [e for e in _all_examples(session, *bounds) if e.season <= season]
 
 
 def latest_season(session: Session) -> int | None:
-    return session.scalar(select(func.max(Game.season)))
+    b = season_bounds(session)
+    return None if b is None else b[1]
 
 
 def floor_backtest(session: Session, season: int) -> dict:
+    bounds = season_bounds(session)
+    if bounds is None or not bounds[0] <= season <= bounds[1]:
+        return {"windows": []}
     return _floor_cache.get_or_set(
-        ("rf_backtest", season), lambda: backtest(_examples_for(session, season)))
+        ("rf_backtest", season),
+        lambda: backtest(_examples_for(session, season, bounds)))
 
 
 def _live_cutoff(labelled: Sequence[Example], season: int) -> float | None:
@@ -249,29 +265,36 @@ def _live_cutoff(labelled: Sequence[Example], season: int) -> float | None:
 
 
 def _build_report(session: Session, season: int, phase: str) -> dict:
-    out = {"season": season, "phase": phase, "cutoff": None, "safe": False,
-           "verified_season": None, "verified_hit_rate": None, "games": [],
-           "note": ACTIVE_NOTE}
-    windows = backtest(_examples_for(session, season))["windows"]
+    out = {"season": season, "phase": phase, "cutoff": None, "cutoff_source": "default",
+           "safe": False, "verified_season": None, "verified_hit_rate": None,
+           "verified_floor_games": None, "games": [], "note": ACTIVE_NOTE}
+    bounds = season_bounds(session)
+    if bounds is None or not bounds[0] <= season <= bounds[1]:
+        return out
+    examples = _examples_for(session, season, bounds)
+    windows = backtest(examples)["windows"]
     if windows:
         last = windows[-1]
         rate = last["floor_hit_rate"]
         out["verified_season"] = last["test_season"]
         out["verified_hit_rate"] = rate
-        out["safe"] = rate is not None and rate >= TARGET_HIT_RATE
+        out["verified_floor_games"] = last["floor_games"]
+        out["safe"] = (rate is not None and rate >= TARGET_HIT_RATE
+                       and last["floor_games"] >= MIN_FLOOR_GAMES)
     if phase != "reg":
         return out
 
     upcoming = build_upcoming(session, season)
     if not upcoming:
         return out
-    labelled = [e for e in _examples_for(session, season)
+    labelled = [e for e in examples
                 if e.yards is not None and e.catches is not None]
     if not labelled:
         return out
     model = fit_model(labelled)
     cutoff = _live_cutoff(labelled, season)
     out["cutoff"] = cutoff
+    out["cutoff_source"] = "tuned" if cutoff is not None else "default"
     used = cutoff if cutoff is not None else CUTOFF_LADDER[0]
 
     game_ids = {e.game_id for e in upcoming}
