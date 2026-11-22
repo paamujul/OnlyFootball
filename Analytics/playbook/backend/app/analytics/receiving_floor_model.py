@@ -63,9 +63,9 @@ class Prediction:
 
 
 def form_value(recent_yards: Sequence[int], cap: float) -> float:
-    """Median of the last four capped games when five are known, else the capped mean."""
-    if len(recent_yards) < 4:
-        raise ValueError("form needs at least 4 games")
+    """Median of the last four capped games when five are known, else the capped mean (3+ games)."""
+    if len(recent_yards) < 3:
+        raise ValueError("form needs at least 3 games")
     capped = [min(float(y), cap) for y in recent_yards]
     if len(capped) >= 5:
         return float(median(capped[-4:]))

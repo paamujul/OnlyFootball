@@ -45,6 +45,7 @@ class Example:
     recent_yards: tuple[int, ...]
     yards: int | None
     catches: int | None
+    slot: int | None = None
 
 
 @dataclass(frozen=True)
@@ -86,13 +87,15 @@ class _Index:
 
         self.players: dict[str, Player] = {}
         self.stats: dict[tuple[str, str], _StatRow] = {}
+        self.targets: dict[tuple[str, str], int] = {}
         # (game_id, team, normalized name) -> player ids with a stat row there
         by_name: dict[tuple[str, str, str], set[str]] = defaultdict(set)
         # (season, team, normalized name) -> player ids with any stat row there
         by_season_name: dict[tuple[int, str, str], set[str]] = defaultdict(set)
         rows = session.execute(
             select(PlayerGameStat.game_id, PlayerGameStat.player_id, PlayerGameStat.team,
-                   PlayerGameStat.rec_yds, PlayerGameStat.receptions, Player)
+                   PlayerGameStat.rec_yds, PlayerGameStat.receptions,
+                   PlayerGameStat.targets, Player)
             .join(Player, Player.id == PlayerGameStat.player_id)
             .join(Game, Game.id == PlayerGameStat.game_id)
             .where(Game.season >= first_season, Game.season <= last_season,
@@ -121,14 +124,14 @@ class _Index:
         espn_ids.update(p.receiver_id for plist in self.plays_by_game.values() for p in plist
                         if p.receiver_id and p.receiver_id.startswith("espn:"))
         self.canon: dict[str, str] = _safe_espn_to_gsis(session, espn_ids)
-        player_rows: dict[str, Player] = {row[5].id: row[5] for row in rows}
+        player_rows: dict[str, Player] = {row[6].id: row[6] for row in rows}
         missing = set(self.canon.values()) - set(player_rows)
         if missing:
             player_rows.update(
                 (pl.id, pl) for pl in session.scalars(select(Player).where(Player.id.in_(missing))))
 
         from_alias: set[tuple[str, str]] = set()
-        for game_id, raw_pid, team, yds, rec, _ in rows:
+        for game_id, raw_pid, team, yds, rec, tgt, _ in rows:
             pid = self.canon.get(raw_pid, raw_pid)
             skey = (game_id, pid)
             if skey in self.stats:
@@ -142,6 +145,7 @@ class _Index:
             key = _norm_name(player.name)
             self.players[pid] = player
             self.stats[skey] = _StatRow(game_id, pid, team, int(yds or 0), int(rec or 0))
+            self.targets[skey] = int(tgt or 0)
             by_name[(game_id, team, key)].add(pid)
             by_season_name[(self.games[game_id].season, team, key)].add(pid)
 
@@ -185,6 +189,7 @@ class _Index:
                 if (game_id, pid) in self.stats:
                     continue
                 self.stats[(game_id, pid)] = _StatRow(game_id, pid, team, 0, 0)
+                self.targets[(game_id, pid)] = 0
                 self.synthesized += 1
             pkey = (pid, game_id)
             if pkey in played_by_key:
@@ -280,6 +285,11 @@ class _Index:
         prev = self.previous_played(pid, game.season, game.week)
         if not self.qualifies(prev):
             return None
+        return self.example_from(pid, game, team, yards, catches, prev)
+
+    def example_from(self, pid: str, game: Game, team: str, yards: int | None,
+                     catches: int | None, prev: list[_Played],
+                     slot: int | None = None) -> Example | None:
         opp = game.away_team if game.home_team == team else game.home_team
         scores = self.zone_scores(game.season, game.week, team, opp)
         if scores is None:
@@ -290,7 +300,7 @@ class _Index:
             player_id=pid, name=self.players[pid].name, team=team, opponent=opp,
             game_id=game.id, season=game.season, week=game.week, edge=edge,
             recent_yards=tuple(p.yards for p in prev[-FORM_GAMES:]),
-            yards=yards, catches=catches,
+            yards=yards, catches=catches, slot=slot,
         )
 
     def is_receiver(self, pid: str, season: int) -> bool:
@@ -357,8 +367,8 @@ def build_examples(session: Session, seasons: Sequence[int]) -> list[Example]:
     return out
 
 
-def build_upcoming(session: Session, season: int) -> list[Example]:
-    """Qualifying receivers in the earliest week that still has scheduled games."""
+def _next_week(session: Session, season: int) -> int | None:
+    """Earliest scheduled regular-season week at or after the latest final week."""
     latest_final = session.scalar(
         select(func.max(Game.week)).where(Game.season == season, Game.phase == "reg",
                                           Game.status == "final"))
@@ -367,7 +377,12 @@ def build_upcoming(session: Session, season: int) -> list[Example]:
         # A game stuck as scheduled in a week before the latest final week (postponed) must
         # not pin the tab; the latest final week itself stays eligible (Thursday games).
         cond.append(Game.week >= latest_final)
-    next_week = session.scalar(select(Game.week).where(*cond).order_by(Game.week).limit(1))
+    return session.scalar(select(Game.week).where(*cond).order_by(Game.week).limit(1))
+
+
+def build_upcoming(session: Session, season: int) -> list[Example]:
+    """Qualifying receivers in the earliest week that still has scheduled games."""
+    next_week = _next_week(session, season)
     if next_week is None:
         return []
     idx = _Index(session, season - 1, season)

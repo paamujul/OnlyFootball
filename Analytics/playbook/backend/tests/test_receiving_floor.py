@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import delete, update
 
 from app.analytics.heatmap import PASS_ZONES, _aggregate_pass_zones, calculate_favorability
-from app.analytics.receiving_floor import Example, build_examples, build_upcoming
+from app.analytics.receiving_floor import Example, _Index, build_examples, build_upcoming
 from app.analytics.receiving_floor_model import (
     BACKTEST_WINDOWS,
     CATCH_THRESHOLDS,
@@ -41,9 +41,9 @@ def _game(s, season, week, home, away, status="final"):
     return gid
 
 
-def _stat(s, gid, pid, team, yds=40, rec=3):
+def _stat(s, gid, pid, team, yds=40, rec=3, targets=0):
     s.add(PlayerGameStat(game_id=gid, player_id=pid, team=team,
-                         targets=rec + 2, receptions=rec, rec_yds=yds))
+                         targets=targets, receptions=rec, rec_yds=yds))
 
 
 def _snap(s, gid, season, week, name, team, pct, position="WR"):
@@ -512,9 +512,30 @@ def test_form_value_caps_outliers():
     assert form_value((20, 25, 30, 300), cap=60) == pytest.approx(33.75)      # mean(20,25,30,60)
 
 
-def test_form_value_needs_four_games():
+def test_form_value_accepts_three_games():
+    assert form_value([10, 20, 30], 100.0) == 20.0
+
+
+def test_form_value_rejects_two_games():
     with pytest.raises(ValueError):
-        form_value((20, 25, 30), cap=60)
+        form_value([10, 20], 100.0)
+
+
+def test_index_records_targets_per_player_game(session):
+    target = _seed(session, zero_stat_weeks=(2,))
+    row = session.query(PlayerGameStat).filter_by(game_id=target, player_id=W1).one()
+    row.targets = 7
+    session.commit()
+    idx = _Index(session, 2023, 2024)
+    assert idx.targets[(target, W1)] == 7
+    assert idx.synthesized == 1
+    synth = [k for k in idx.stats if k not in {(r.game_id, r.player_id) for r in
+                                               session.query(PlayerGameStat)}]
+    assert len(synth) == 1 and idx.targets[synth[0]] == 0
+
+
+def test_example_has_slot_none_by_default():
+    assert _ex().slot is None
 
 
 def test_170_yard_game_trains_without_error_and_probs_valid():
