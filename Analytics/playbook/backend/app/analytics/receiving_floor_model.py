@@ -1,0 +1,195 @@
+"""Receiving-yards floor: naive Bayes model, safe floor, calibration, backtest.
+
+Works only on the ``Example`` rows built by ``receiving_floor`` (no database
+access). The backtest is walk-forward: each window fits on its train seasons,
+tunes the floor cutoff on its tune season and reports on its test season with
+no re-tuning, so tuning data and reported data never overlap.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from statistics import median
+from typing import Sequence
+
+from app.analytics.receiving_floor import Example
+from app.ml.naive_bayes import (
+    CategoricalNB,
+    at_least,
+    bin_index,
+    catch_class,
+    percentile,
+    quantile_edges,
+    yard_class,
+)
+
+YARD_THRESHOLDS = tuple(range(10, 101, 10))
+CATCH_THRESHOLDS = tuple(range(2, 9))
+CUTOFF_LADDER = (0.90, 0.93, 0.95, 0.97)
+TARGET_HIT_RATE = 0.90
+# (train seasons, tune season, test season)
+BACKTEST_WINDOWS = (
+    (tuple(range(2021, 2023)), 2023, 2024),
+    (tuple(range(2021, 2024)), 2024, 2025),
+)
+
+FORM_CAP_PCT = 95.0
+EDGE_BINS = 3
+FORM_BINS = 4
+YARD_CLASSES = 11
+CATCH_CLASSES = 9
+CALIBRATION_BUCKETS = 10
+_EDGE_LABELS = ("tough", "neutral", "soft")
+
+
+@dataclass
+class FloorModel:
+    form_cap: float
+    edge_edges: list[float]
+    form_edges: list[float]
+    yards_nb: CategoricalNB
+    catches_nb: CategoricalNB
+
+
+@dataclass
+class Prediction:
+    yard_probs: dict[int, float]
+    catch_probs: dict[int, float]
+
+
+def form_value(recent_yards: Sequence[int], cap: float) -> float:
+    """Median of the last four capped games when five are known, else the capped mean."""
+    if len(recent_yards) < 4:
+        raise ValueError("form needs at least 4 games")
+    capped = [min(float(y), cap) for y in recent_yards]
+    if len(capped) >= 5:
+        return float(median(capped[-4:]))
+    return sum(capped) / len(capped)
+
+
+def _features(model: FloorModel, ex: Example) -> list[int]:
+    form = form_value(ex.recent_yards, model.form_cap)
+    return [bin_index(ex.edge, model.edge_edges), bin_index(form, model.form_edges)]
+
+
+def fit_model(train: Sequence[Example]) -> FloorModel:
+    if not train:
+        raise ValueError("empty training set")
+    if any(e.yards is None or e.catches is None for e in train):
+        raise ValueError("training rows need yards and catches")
+    cap = percentile([e.yards for e in train], FORM_CAP_PCT)
+    edge_edges = quantile_edges([e.edge for e in train], EDGE_BINS)
+    form_edges = quantile_edges([form_value(e.recent_yards, cap) for e in train], FORM_BINS)
+    yards_nb = CategoricalNB(YARD_CLASSES, [EDGE_BINS, FORM_BINS])
+    catches_nb = CategoricalNB(CATCH_CLASSES, [EDGE_BINS, FORM_BINS])
+    model = FloorModel(cap, edge_edges, form_edges, yards_nb, catches_nb)
+    X = [_features(model, e) for e in train]
+    yards_nb.fit(X, [yard_class(e.yards) for e in train])
+    catches_nb.fit(X, [catch_class(e.catches) for e in train])
+    return model
+
+
+def predict(model: FloorModel, ex: Example) -> Prediction:
+    x = _features(model, ex)
+    py = model.yards_nb.predict_proba(x)
+    pc = model.catches_nb.predict_proba(x)
+    return Prediction(
+        yard_probs={t: at_least(py, t // 10) for t in YARD_THRESHOLDS},
+        catch_probs={k: at_least(pc, k) for k in CATCH_THRESHOLDS},
+    )
+
+
+def edge_label(model: FloorModel, edge: float) -> str:
+    """Higher edge = softer defense."""
+    return _EDGE_LABELS[bin_index(edge, model.edge_edges)]
+
+
+def safe_floor(yard_probs: dict[int, float], cutoff: float) -> int | None:
+    passing = [t for t, p in yard_probs.items() if p >= cutoff]
+    return max(passing) if passing else None
+
+
+def floor_hit_rate(
+    scored: Sequence[tuple[dict[int, float], int]], cutoff: float
+) -> tuple[int, float | None]:
+    """(games that got a floor, fraction of those whose actual yards reached it)."""
+    hits = []
+    for probs, actual in scored:
+        floor = safe_floor(probs, cutoff)
+        if floor is not None:
+            hits.append(actual >= floor)
+    return len(hits), (sum(hits) / len(hits) if hits else None)
+
+
+def tune_cutoff(
+    scored: Sequence[tuple[dict[int, float], int]],
+    target: float = TARGET_HIT_RATE,
+    ladder: Sequence[float] = CUTOFF_LADDER,
+) -> float | None:
+    for cutoff in ladder:
+        n, rate = floor_hit_rate(scored, cutoff)
+        if n >= 1 and rate >= target:
+            return cutoff
+    return None
+
+
+def calibration_buckets(pairs: Sequence[tuple[float, int]]) -> list[dict]:
+    """Pool (predicted probability, 0/1 outcome) pairs into 0.1-wide buckets."""
+    sums = [[0, 0.0, 0] for _ in range(CALIBRATION_BUCKETS)]  # n, sum p, sum outcome
+    for p, outcome in pairs:
+        i = min(int(p * CALIBRATION_BUCKETS), CALIBRATION_BUCKETS - 1)
+        sums[i][0] += 1
+        sums[i][1] += p
+        sums[i][2] += outcome
+    out = []
+    for i, (n, sp, so) in enumerate(sums):
+        if n:
+            out.append({
+                "low": round(i / CALIBRATION_BUCKETS, 1),
+                "high": round((i + 1) / CALIBRATION_BUCKETS, 1),
+                "n": n,
+                "predicted": sp / n,
+                "actual": so / n,
+            })
+    return out
+
+
+def _run_window(
+    model_rows: Sequence[Example], tune_rows: Sequence[Example], test_rows: Sequence[Example],
+    train_seasons: Sequence[int], tune_season: int, test_season: int,
+) -> dict:
+    model = fit_model(model_rows)
+    tune_scored = [(predict(model, e).yard_probs, e.yards) for e in tune_rows]
+    cutoff = tune_cutoff(tune_scored)
+    used = cutoff if cutoff is not None else CUTOFF_LADDER[0]
+
+    test_preds = [(predict(model, e), e) for e in test_rows]
+    floor_games, rate = floor_hit_rate([(p.yard_probs, e.yards) for p, e in test_preds], used)
+    yard_pairs = [(p.yard_probs[t], int(e.yards >= t)) for p, e in test_preds for t in YARD_THRESHOLDS]
+    catch_pairs = [(p.catch_probs[k], int(e.catches >= k)) for p, e in test_preds for k in CATCH_THRESHOLDS]
+    return {
+        "train_seasons": list(train_seasons),
+        "tune_season": tune_season,
+        "test_season": test_season,
+        "games": len(test_rows),
+        "tuned": cutoff is not None,
+        "cutoff": cutoff,
+        "floor_cutoff_used": used,
+        "floor_games": floor_games,
+        "floor_hit_rate": rate,
+        "calibration": {
+            "yards": calibration_buckets(yard_pairs),
+            "catches": calibration_buckets(catch_pairs),
+        },
+    }
+
+
+def backtest(examples: Sequence[Example], windows=BACKTEST_WINDOWS) -> dict:
+    labelled = [e for e in examples if e.yards is not None and e.catches is not None]
+    out = []
+    for train_seasons, tune_season, test_season in windows:
+        train = [e for e in labelled if e.season in train_seasons]
+        tune = [e for e in labelled if e.season == tune_season]
+        test = [e for e in labelled if e.season == test_season]
+        if train and tune and test:
+            out.append(_run_window(train, tune, test, train_seasons, tune_season, test_season))
+    return {"windows": out}

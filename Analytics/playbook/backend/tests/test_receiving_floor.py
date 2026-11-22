@@ -1,11 +1,27 @@
 """Leakage-free receiving examples (receiving-floor dataset)."""
 import itertools
 import math
+import random
 
+import pytest
 from sqlalchemy import delete, update
 
 from app.analytics.heatmap import PASS_ZONES, _aggregate_pass_zones, calculate_favorability
 from app.analytics.receiving_floor import Example, build_examples, build_upcoming
+from app.analytics.receiving_floor_model import (
+    BACKTEST_WINDOWS,
+    CATCH_THRESHOLDS,
+    CUTOFF_LADDER,
+    YARD_THRESHOLDS,
+    backtest,
+    calibration_buckets,
+    edge_label,
+    fit_model,
+    form_value,
+    predict,
+    safe_floor,
+    tune_cutoff,
+)
 from app.db.models import Game, Play, Player, PlayerGameStat, SnapCount
 
 W1 = "00-W1"
@@ -444,3 +460,148 @@ def test_espn_jr_is_not_merged_into_gsis_sr_teammate(session):
     assert _espn_to_gsis(session, {"espn:333"})  # the raw helper would merge it
     assert _Index(session, 2023, 2024).canon == {}
     build_examples(session, [2024])  # no error
+
+
+# --- model, floor, calibration, backtest (pure; no database) -------------------
+
+
+_ex_ids = itertools.count(1)
+
+
+def _ex(season=2021, edge=0.0, recent=(40, 40, 40, 40, 40), yards=40, catches=4, week=5):
+    n = next(_ex_ids)
+    return Example(player_id=f"P{n}", name=f"P {n}", team="AAA", opponent="BBB",
+                   game_id=f"G{n}", season=season, week=week, edge=edge,
+                   recent_yards=tuple(recent), yards=yards, catches=catches)
+
+
+def _season_examples(season, n=120, seed=0):
+    """Soft edges (positive) produce more yards; noise keeps every class populated."""
+    rng = random.Random(seed * 1000 + season)
+    out = []
+    for _ in range(n):
+        edge = rng.uniform(-1.0, 1.0)
+        base = 55 + 30 * edge
+        yards = max(0, int(rng.gauss(base, 20)))
+        recent = tuple(max(0, int(rng.gauss(base, 20))) for _ in range(5))
+        out.append(_ex(season=season, edge=edge, recent=recent, yards=yards,
+                       catches=max(0, min(12, yards // 12))))
+    return out
+
+
+def test_form_value_caps_outliers():
+    assert form_value((20, 25, 30, 35, 300), cap=60) == pytest.approx(32.5)   # median(25,30,35,60)
+    assert form_value((20, 25, 30, 300), cap=60) == pytest.approx(33.75)      # mean(20,25,30,60)
+
+
+def test_form_value_needs_four_games():
+    with pytest.raises(ValueError):
+        form_value((20, 25, 30), cap=60)
+
+
+def test_170_yard_game_trains_without_error_and_probs_valid():
+    train = _season_examples(2021, n=40)
+    train.append(_ex(edge=0.5, recent=(170, 20, 30, 40, 50), yards=170, catches=12))
+    model = fit_model(train)
+    for ex in train[-5:]:
+        pred = predict(model, ex)
+        assert sorted(pred.yard_probs) == list(YARD_THRESHOLDS)
+        assert sorted(pred.catch_probs) == list(CATCH_THRESHOLDS)
+        for probs in (pred.yard_probs, pred.catch_probs):
+            vals = [probs[k] for k in sorted(probs)]
+            assert all(0.0 <= v <= 1.0 for v in vals)
+            assert all(a >= b - 1e-12 for a, b in zip(vals, vals[1:]))
+
+
+def test_fit_model_rejects_empty_and_unlabelled_training():
+    with pytest.raises(ValueError):
+        fit_model([])
+    with pytest.raises(ValueError):
+        fit_model([_ex(yards=None, catches=None)])
+
+
+def test_safe_floor_picks_largest_passing_threshold_and_none_when_absent():
+    probs = {10: 0.99, 20: 0.95, 30: 0.91, 40: 0.80, 50: 0.5}
+    assert safe_floor(probs, 0.90) == 30
+    assert safe_floor(probs, 0.95) == 20
+    assert safe_floor(probs, 0.995) is None
+
+
+def test_tune_cutoff_returns_first_value_meeting_target_else_none():
+    # At 0.90 the floor is 30 (hits 8/10); at 0.93 it is 20 (hits 10/10).
+    probs = {10: 0.99, 20: 0.95, 30: 0.91, 40: 0.5}
+    scored = [(probs, 35)] * 8 + [(probs, 25)] * 2
+    assert tune_cutoff(scored, target=0.90) == 0.93
+    assert tune_cutoff(scored, target=0.80) == 0.90
+    # Nobody ever reaches 10 yards: no ladder value meets the target.
+    assert tune_cutoff([(probs, 5)] * 10, target=0.90) is None
+    # A ladder value under which no game gets a floor does not count as passing.
+    assert tune_cutoff([({10: 0.5}, 50)], target=0.90) is None
+    assert tune_cutoff([], target=0.90) is None
+
+
+def test_calibration_buckets_pool_and_skip_empty():
+    pairs = [(0.05, 0), (0.05, 1), (0.95, 1), (0.92, 1), (1.0, 0)]
+    got = calibration_buckets(pairs)
+    assert [(b["low"], b["high"], b["n"]) for b in got] == [(0.0, 0.1, 2), (0.9, 1.0, 3)]
+    assert got[0]["predicted"] == pytest.approx(0.05)
+    assert got[0]["actual"] == pytest.approx(0.5)
+    assert got[1]["predicted"] == pytest.approx((0.95 + 0.92 + 1.0) / 3)
+    assert got[1]["actual"] == pytest.approx(2 / 3)
+
+
+def test_backtest_windows_never_share_seasons():
+    examples = [e for s in range(2021, 2026) for e in _season_examples(s)]
+    windows = backtest(examples)["windows"]
+    assert [w["test_season"] for w in windows] == [2024, 2025]
+    for w in windows:
+        train, tune, test = set(w["train_seasons"]), {w["tune_season"]}, {w["test_season"]}
+        assert not (train & tune) and not (train & test) and not (tune & test)
+        assert max(train) < w["tune_season"] < w["test_season"]
+        assert w["games"] == 120
+        assert w["floor_cutoff_used"] == (w["cutoff"] if w["tuned"] else CUTOFF_LADDER[0])
+        assert set(w["calibration"]) == {"yards", "catches"}
+        assert sum(b["n"] for b in w["calibration"]["yards"]) == 120 * len(YARD_THRESHOLDS)
+        assert sum(b["n"] for b in w["calibration"]["catches"]) == 120 * len(CATCH_THRESHOLDS)
+    assert BACKTEST_WINDOWS[0][2] == 2024 and BACKTEST_WINDOWS[1][2] == 2025
+
+
+def test_backtest_test_season_does_not_change_cutoff_or_model():
+    """Swapping the test season's data must not move the cutoff (no peeking)."""
+    base = [e for s in range(2021, 2024) for e in _season_examples(s)]
+    a = backtest(base + _season_examples(2024, seed=1))["windows"][0]
+    b = backtest(base + _season_examples(2024, seed=2))["windows"][0]
+    assert a["cutoff"] == b["cutoff"] and a["tuned"] == b["tuned"]
+
+
+def test_backtest_untuned_window_falls_back_to_first_ladder_value():
+    # Tune season where every receiver gets 0 yards: no cutoff can hit 90%.
+    examples = [e for s in (2021, 2022) for e in _season_examples(s)]
+    examples += [_ex(season=2023, edge=e.edge, recent=e.recent_yards, yards=0, catches=0)
+                 for e in _season_examples(2023)]
+    examples += _season_examples(2024)
+    (w,) = backtest(examples)["windows"]
+    assert w["tuned"] is False and w["cutoff"] is None
+    assert w["floor_cutoff_used"] == CUTOFF_LADDER[0]
+
+
+def test_backtest_omits_window_with_missing_season():
+    examples = [e for s in (2021, 2022, 2023, 2025) for e in _season_examples(s)]
+    # 2024 missing: window 1 has no test, window 2 has no tune.
+    assert backtest(examples)["windows"] == []
+
+
+def test_backtest_with_no_examples_returns_empty_windows_not_error():
+    assert backtest([]) == {"windows": []}
+
+
+def test_edge_helps_when_data_says_so():
+    train = [e for s in (2021, 2022) for e in _season_examples(s, n=300)]
+    model = fit_model(train)
+    recent = (55, 55, 55, 55, 55)
+    tough = predict(model, _ex(edge=-0.9, recent=recent, yards=None, catches=None))
+    soft = predict(model, _ex(edge=0.9, recent=recent, yards=None, catches=None))
+    assert edge_label(model, -0.9) == "tough" and edge_label(model, 0.9) == "soft"
+    assert edge_label(model, sum(model.edge_edges) / 2) == "neutral"
+    for t in (30, 50, 70):
+        assert soft.yard_probs[t] > tough.yard_probs[t]
