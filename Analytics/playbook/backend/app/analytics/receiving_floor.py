@@ -364,8 +364,9 @@ def build_upcoming(session: Session, season: int) -> list[Example]:
                                           Game.status == "final"))
     cond = [Game.season == season, Game.phase == "reg", Game.status == "scheduled"]
     if latest_final is not None:
-        # A game stuck as scheduled in an earlier week (postponed) must not pin the tab.
-        cond.append(Game.week > latest_final)
+        # A game stuck as scheduled in a week before the latest final week (postponed) must
+        # not pin the tab; the latest final week itself stays eligible (Thursday games).
+        cond.append(Game.week >= latest_final)
     next_week = session.scalar(select(Game.week).where(*cond).order_by(Game.week).limit(1))
     if next_week is None:
         return []

@@ -265,6 +265,14 @@ def test_postponed_earlier_scheduled_game_does_not_pin_upcoming(session):
     assert [e.game_id for e in build_upcoming(session, 2024)] == [target]
 
 
+def test_partially_played_week_stays_the_upcoming_week(session):
+    target = _seed(session, target_status="scheduled")
+    # A final game in the same week as the remaining scheduled game (Thursday game).
+    _game(session, 2024, 5, "XXX", "YYY", status="final")
+    session.commit()
+    assert [e.game_id for e in build_upcoming(session, 2024)] == [target]
+
+
 def test_one_sided_zone_scores_zero(session):
     # AAA throws middle-deep every week; BBB's defense never faced a middle-deep throw.
     _seed(session, w1_zone=("middle", "deep"))
