@@ -108,6 +108,43 @@ The seed job exits 0 even if individual downloads fail (failures are recorded in
 `sync_log`). After it finishes, confirm data actually loaded:
 `curl -fsS "$URL/api/status"` (`$URL` as in step 7) (or inspect `sync_log`), not just the job result.
 
+## 4a. Data modeling tab: one-time rookie backfill
+
+Deploying runs migration `b7a41c9d2e55` (adds a nullable `players.rookie_year`)
+through the existing `playbook-migrate` CI job. No manual migration step.
+
+The column is filled by `python -m app.cli sync-rookies <first_season> <last_season>`
+(exits 1 if any season updates 0 rows) and by the daily refresh (`backfill_season`
+has a "rookies" step), but the daily refresh covers the current season only. Older
+seasons need one manual run, right after the first deploy:
+
+```bash
+gcloud run jobs deploy playbook-sync-rookies \
+  --image $IMAGE --region $REGION --project $PROJECT_ID \
+  --service-account $RUNTIME_SA \
+  --set-cloudsql-instances $SQL \
+  --set-secrets DATABASE_URL=playbook-database-url:latest \
+  --memory 2Gi --task-timeout 900 --max-retries 0 \
+  --command python "--args=-m,app.cli,sync-rookies,2021,2026"
+
+gcloud run jobs execute playbook-sync-rookies --region $REGION --project $PROJECT_ID --wait
+```
+
+> Until this runs, every player's `rookie_year` is NULL and the model treats NULL
+> as "not a rookie", so rookies are INCLUDED in training and predictions. The tab
+> loads but violates its no-rookies rule. Run the job before relying on the tab.
+
+Operational notes:
+
+- The Data modeling endpoints compute the model in the web process on the first
+  request after a deploy (about 8 seconds on local SQLite data; Cloud SQL may
+  differ) and cache it in memory for an hour. The service runs exactly one
+  instance, so this is fine. New games do not invalidate the cache; the page can
+  lag by up to an hour.
+- There is no injury/inactive feed. The tab shows a warning and lists receivers
+  who qualified by snap share and played their team's latest game.
+- Predictions start in week 4 of a season.
+
 ## 5. Daily refresh job + Cloud Scheduler
 
 ```bash
@@ -202,6 +239,7 @@ Run `gcloud run services update-traffic playbook --to-latest` to return to the n
 - [ ] Exactly one instance (`min-instances=1`, `max-instances=1`) so the poller runs once.
 - [ ] Cloud SQL automated backups enabled.
 - [ ] Cloud Monitoring uptime check on `/api/health` for alerting only (not a probe).
+- [ ] Rookie backfill (`sync-rookies 2021 2026`, section 4a) run once after the first deploy that includes the Data modeling tab.
 - [ ] Service is public by design (`--allow-unauthenticated`); the app has no auth.
 
 ## Cost
