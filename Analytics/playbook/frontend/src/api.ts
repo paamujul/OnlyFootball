@@ -315,9 +315,9 @@ class ApiError extends Error {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function attempt<T>(path: string): Promise<T> {
+async function attempt<T>(path: string, timeoutMs: number = TIMEOUT_MS): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const r = await fetch(path, { signal: controller.signal });
     if (!r.ok) throw new ApiError(r.status, r.statusText);
@@ -348,6 +348,7 @@ export interface ReceivingFloorReport {
   season: number
   phase: string
   cutoff: number | null
+  cutoff_used: number
   cutoff_source: 'tuned' | 'default'
   safe: boolean
   verified_season: number | null
@@ -371,14 +372,20 @@ export interface BacktestWindow {
 }
 export interface ReceivingFloorBacktest { windows: BacktestWindow[] }
 
-async function get<T>(path: string): Promise<T> {
+interface GetOptions { timeoutMs?: number; retries?: number }
+
+// The first request after each hourly cache expiry computes the model (about 8 s locally).
+const COLD_REQUEST: GetOptions = { timeoutMs: 60_000, retries: 0 };
+
+async function get<T>(path: string, opts: GetOptions = {}): Promise<T> {
+  const maxRetries = opts.retries ?? RETRY_DELAYS_MS.length;
   for (let i = 0; ; i++) {
     try {
-      return await attempt<T>(path);
+      return await attempt<T>(path, opts.timeoutMs);
     } catch (e) {
       // don't retry a 4xx -- the request itself is wrong and will fail again
       if (e instanceof ApiError && e.status < 500) throw e;
-      if (i === RETRY_DELAYS_MS.length) throw e;
+      if (i >= maxRetries) throw e;
       await sleep(RETRY_DELAYS_MS[i]);
     }
   }
@@ -605,9 +612,9 @@ export const api = {
   heatmapUpcoming: (season: number, phase: string) =>
     get<UpcomingMatchupsResponse>(`/api/heatmap/upcoming?season=${season}&phase=${phase}`),
   receivingFloor: (season: number, phase: string) =>
-    get<ReceivingFloorReport>(`/api/modeling/receiving-floor?season=${season}&phase=${phase}`),
+    get<ReceivingFloorReport>(`/api/modeling/receiving-floor?season=${season}&phase=${phase}`, COLD_REQUEST),
   receivingFloorBacktest: (season: number) =>
-    get<ReceivingFloorBacktest>(`/api/modeling/receiving-floor/backtest?season=${season}`),
+    get<ReceivingFloorBacktest>(`/api/modeling/receiving-floor/backtest?season=${season}`, COLD_REQUEST),
   heatmapMatchup: (teamA: string, teamB: string, season: number, phase: string, games: number = 4) =>
     get<MatchupHeatmap>(`/api/heatmap/matchup?teamA=${teamA}&teamB=${teamB}&season=${season}&phase=${phase}&games=${games}`),
   redzoneMatchup: (teamA: string, teamB: string, season: number, phase: string, games: number = 16) =>
