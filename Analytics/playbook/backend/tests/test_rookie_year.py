@@ -37,3 +37,41 @@ def test_rookie_year_is_derived_and_stored(session, monkeypatch):
     got = {p.id: p.rookie_year for p in session.query(Player).all()}
     assert got == {"00-0000001": 2024, "00-0000002": 2023, "00-0000003": 2025}
     assert session.get(Player, "00-9999999") is None
+
+
+def _patch(monkeypatch, session, roster):
+    monkeypatch.setattr(nv.nflreadpy, "load_rosters", lambda seasons: roster)
+
+    @contextmanager
+    def fake_session():
+        yield session
+        session.commit()
+
+    monkeypatch.setattr(nv, "db_session", fake_session)
+
+
+def test_nan_and_non_numeric_cells_are_skipped(session, monkeypatch):
+    session.add_all([Player(id="00-0000001", name="A"),
+                     Player(id="00-0000002", name="B"),
+                     Player(id="00-0000003", name="C")])
+    session.commit()
+    roster = pl.DataFrame({
+        "gsis_id": ["00-0000001", "00-0000002", "00-0000003"],
+        "rookie_year": [float("nan"), None, 2022.0],
+        "entry_year": [None, None, None],
+        "years_exp": ["n/a", "abc", "3"],
+        "season": [2025, 2025, 2025],
+    }, schema_overrides={"entry_year": pl.Float64})
+    _patch(monkeypatch, session, roster)
+
+    assert nv.sync_rookie_years(2025) == 1
+
+    session.expire_all()
+    got = {p.id: p.rookie_year for p in session.query(Player).all()}
+    assert got == {"00-0000001": None, "00-0000002": None, "00-0000003": 2022}
+
+
+def test_sync_rookies_cli_exits_nonzero_when_nothing_updated(session, monkeypatch):
+    from app import cli
+    _patch(monkeypatch, session, pl.DataFrame())
+    assert cli._cmd_sync_rookies(2024, 2025) == 1

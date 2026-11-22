@@ -68,14 +68,19 @@ def _cmd_backfill_nflverse(season: int) -> int:
 
 def _cmd_sync_rookies(first: int, last: int) -> int:
     from app.data.nflverse_source import sync_rookie_years
-    failed = 0
+    empty: list[int] = []
     for season in range(first, last + 1):
         try:
-            print(f"rookies {season}: {sync_rookie_years(season)}")
+            n = sync_rookie_years(season)
         except Exception as e:
-            failed += 1
             print(f"rookies {season} failed: {e}")
-    return 1 if failed else 0
+            n = 0
+        print(f"rookies {season}: {n}")
+        if n == 0:
+            empty.append(season)
+    if empty:
+        print(f"seasons that updated 0 rows: {empty}")
+    return 1 if empty else 0
 
 
 def _cmd_train(season: int) -> int:

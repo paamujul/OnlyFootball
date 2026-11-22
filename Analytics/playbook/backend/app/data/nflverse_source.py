@@ -36,6 +36,19 @@ def _int(v):
     return None if v is None else int(v)
 
 
+def _to_int(value) -> int | None:
+    """Int from a roster cell, or None for None, NaN, inf or non-numeric text."""
+    if value is None:
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return int(f)
+
+
 def _bool(v):
     """Nullable bool from nflverse's 0.0/1.0 float flags.
 
@@ -630,13 +643,15 @@ def sync_rookie_years(season: int) -> int:
         gsis = r.get("gsis_id")
         if not gsis:
             continue
-        year = r.get("rookie_year")
+        year = _to_int(r.get("rookie_year"))
         if year is None:
-            year = r.get("entry_year")
-        if year is None and r.get("years_exp") is not None:
-            year = season - int(r["years_exp"])
+            year = _to_int(r.get("entry_year"))
+        if year is None:
+            exp = _to_int(r.get("years_exp"))
+            if exp is not None:
+                year = season - exp
         if year is not None:
-            derived[gsis] = int(year)
+            derived[gsis] = year
     with db_session() as s:
         known = set(s.scalars(select(Player.id).where(Player.id.in_(list(derived)))))
         n = 0
