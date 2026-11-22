@@ -37,16 +37,16 @@ export default function DataModelingIIPage() {
       const shown = report.safe ? pct(rate, 1) : pctFloor(rate)
       const tested = `Tested on ${weeks} of ${report.season}: ${n} receiver-games got a floor and ${shown} of those floors held.`
       if (report.safe) {
-        status = `${tested} The method held on those test weeks. This rests on one season of data.`
+        status = `${tested} The method held on those test weeks.`
       } else {
         const why: string[] = []
         if (rate < 0.9) why.push(`the hit rate was under 90%`)
         if (n < 30) why.push(`there were only ${n} floor games, under 30`)
         if (!bt.tuned || report.cutoff_source !== 'tuned') why.push('the cutoff is untuned')
-        status = `Not verified: ${tested}${why.length ? ` Here ${why.join('; ')}.` : ''} This rests on one season of data.`
+        status = `Not verified: ${tested}${why.length ? ` Here ${why.join('; ')}.` : ''}`
       }
     } else {
-      status = 'Not verified: no test window yet, since there are not enough weeks of data. This rests on one season of data.'
+      status = 'Not verified: no test window yet, since there are not enough weeks of data.'
     }
     body = (
       <>
@@ -113,7 +113,7 @@ export default function DataModelingIIPage() {
     <div>
       <div className="page-head">
         <h1>Data modeling II</h1>
-        <span className="sub">Chance each receiver clears a yardage or catch number, from a Naive Bayes model fit on 2026 games only. It covers each team's top 3 receivers by recent targets. The numbers depend only on matchup tier (3) and recent-form tier (4), so receivers in the same group show the same numbers. "none" means no yardage reached the cutoff.</span>
+        <span className="sub">Chance each receiver clears a yardage or catch number, from a Naive Bayes model fit on 2026 games only. It covers each team's top 3 receivers by recent targets. The numbers depend only on matchup tier (3) and recent-form tier (4), so receivers in the same group show the same numbers. "none" means no yardage reached the cutoff. This rests on one season of data.</span>
       </div>
       {body}
     </div>
