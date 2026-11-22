@@ -116,7 +116,7 @@ export default function DataModelingPage() {
             bt.backtest.windows.map((w) => (
               <div key={w.test_season}>
                 <p>
-                  Tested on {w.test_season}: {w.games} games, {w.floor_games} got a floor, floors held {pct(w.floor_hit_rate, 1)}{' '}
+                  Tested on {w.test_season}: {w.games} games, {w.floor_games} got a floor, floors held {report.safe || w.floor_hit_rate == null ? pct(w.floor_hit_rate, 1) : pctFloor(w.floor_hit_rate)}{' '}
                   <span className="note">(cutoff {w.floor_cutoff_used}, {w.tuned ? 'tuned' : 'not tuned'})</span>
                 </p>
                 <Calibration title="Calibration (yards)" rows={w.calibration.yards} />

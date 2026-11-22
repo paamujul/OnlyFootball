@@ -45,6 +45,8 @@ export default function DataModelingIIPage() {
         if (!bt.tuned || report.cutoff_source !== 'tuned') why.push('the cutoff is untuned')
         status = `Not verified: ${tested}${why.length ? ` Here ${why.join('; ')}.` : ''}`
       }
+    } else if (bt && weeks) {
+      status = `Not verified: the test window gave no floors (${weeks} of ${report.season}).`
     } else {
       status = 'Not verified: no test window yet, since there are not enough weeks of data.'
     }
@@ -92,12 +94,12 @@ export default function DataModelingIIPage() {
 
         <section className="dm-bt">
           <h2 className="dm-game" style={{ marginTop: 0 }}>How it tested</h2>
-          {!bt ? (
+          {!bt || !weeks ? (
             <p className="note">No test window yet.</p>
           ) : (
             <div>
               <p>
-                Tested on {weeks}: {bt.games} games, {bt.floor_games} got a floor, floors held {pct(bt.floor_hit_rate, 1)}{' '}
+                Tested on {weeks}: {bt.games} receiver-games, {bt.floor_games} got a floor, floors held {report.safe || bt.floor_hit_rate == null ? pct(bt.floor_hit_rate, 1) : pctFloor(bt.floor_hit_rate)}{' '}
                 <span className="note">(cutoff {bt.floor_cutoff_used}, {bt.tuned ? 'tuned' : 'not tuned'})</span>
               </p>
               <Calibration title="Calibration (yards)" rows={bt.calibration.yards} />
@@ -113,7 +115,7 @@ export default function DataModelingIIPage() {
     <div>
       <div className="page-head">
         <h1>Data modeling II</h1>
-        <span className="sub">Chance each receiver clears a yardage or catch number, from a Naive Bayes model fit on 2026 games only. It covers each team's top 3 receivers by recent targets. The numbers depend only on matchup tier (3) and recent-form tier (4), so receivers in the same group show the same numbers. "none" means no yardage reached the cutoff. This rests on one season of data.</span>
+        <span className="sub">Chance each receiver clears a yardage or catch number, from a Naive Bayes model fit on 2026 games only. It covers each team's top 3 receivers by recent targets. The numbers depend only on matchup tier (3) and recent-form tier (4), so receivers in the same group show the same numbers. "none" means no yardage reached the cutoff. This rests on one season of data. A missing slot (for example a team showing only #2 and #3) means that receiver was not in his team's latest game or lacked enough games.</span>
       </div>
       {body}
     </div>
