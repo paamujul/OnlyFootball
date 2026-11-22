@@ -22,7 +22,7 @@ All paths are under `Analytics/playbook/`. Branch `data-modeling`. Commits are a
 - Safe floor: largest yards threshold T with P(yards >= T) >= cutoff. Cutoff starts at **0.90**, ladder `(0.90, 0.93, 0.95, 0.97)`, target realized hit rate **0.90**.
 - Backtest windows: train 2021-2022 / tune 2023 / test 2024, and train 2021-2023 / tune 2024 / test 2025. Live model: all completed seasons plus the current season's finished games, cutoff tuned on 2025 (training before 2025).
 - "Safe" label only if the most recent test season's realized hit rate >= 0.90, otherwise "not verified". Floor and label are for yards only.
-- No new dependency. Backend tests: `cd backend && ./playbook_venv/bin/python -m pytest -q` (venv path `/Users/sainathagoudpaamujula/Desktop/OnlyFootball/Analytics/playbook/backend/playbook_venv`). Frontend: `cd frontend && npm run lint && npm run build` (symlink or use the main checkout's `node_modules`).
+- No new dependency. Backend tests: `cd backend && ./playbook_venv/bin/python -m pytest -q` (venv: the main checkout's `backend/playbook_venv`). Frontend: `cd frontend && npm run lint && npm run build` (symlink or use the main checkout's `node_modules`).
 
 ## Review Focus
 1. A receiver with fewer than 4 prior games (new, injured, just traded in): no prediction and no error.
