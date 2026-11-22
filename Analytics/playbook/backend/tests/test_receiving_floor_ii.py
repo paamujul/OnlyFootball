@@ -489,3 +489,12 @@ def test_report_receivers_carry_slot_and_floor_none_allowed(session, monkeypatch
     assert list(rec["yard_probs"]) == [str(t) for t in range(10, 101, 10)]
     assert list(rec["catch_probs"]) == [str(k) for k in range(2, 9)]
     assert all(x["floor"] is None or isinstance(x["floor"], int) for x in game["receivers"])
+
+
+@pytest.mark.parametrize("rate,floor_games,safe", [
+    (0.8999, 30, False), (0.90, 30, True), (None, 30, False)])
+def test_hit_rate_boundary_decides_safe(session, monkeypatch, rate, floor_games, safe):
+    _patch_data(monkeypatch, session, _examples(range(4, 12)), _upcoming())
+    monkeypatch.setattr(ii_model, "backtest_weeks",
+                        lambda ex: _window(rate, floor_games))
+    assert receiving_floor_ii_report(session)["safe"] is safe
