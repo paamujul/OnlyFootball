@@ -19,6 +19,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.orm import sessionmaker
 
+from app.analytics.receiving_floor_model import clear_floor_cache
 from app.cache import league_cache
 from app.data import espn_source as es
 from app.db.models import Base, Game, Play, Player, PlayerGameStat
@@ -43,8 +44,10 @@ def _clear_league_cache():
     load different fixture data at one season/phase.
     """
     league_cache.clear()
+    clear_floor_cache()
     yield
     league_cache.clear()
+    clear_floor_cache()
 
 
 @pytest.fixture(params=BACKENDS)

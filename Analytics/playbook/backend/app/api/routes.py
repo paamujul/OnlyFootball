@@ -16,6 +16,8 @@ from app.analytics.heatmap import matchup_heatmap, team_field_heatmap, upcoming_
 from app.analytics.lineup_impact import lineup_impact, roster_for_side
 from app.analytics.playbook import (play_caller_for, play_caller_playbook,
                                     team_playbook)
+from app.analytics.receiving_floor_model import (floor_backtest, latest_season,
+                                                    receiving_floor_report)
 from app.analytics.player_quarters import player_quarter_splits
 from app.analytics.route_charts import player_routes
 from app.analytics.team_stats import season_team_totals, team_detail
@@ -157,6 +159,28 @@ def heatmap_team(response: Response, team: str, season: int, phase: str,
     """Single-team offense and defense passing & rushing field heatmaps."""
     response.headers["Cache-Control"] = f"public, max-age={CACHE_SECONDS}"
     return team_field_heatmap(db, team.upper(), season, phase, last_n_games=games)
+
+
+# --- data modeling --------------------------------------------------------
+
+@router.get("/modeling/receiving-floor")
+def modeling_receiving_floor(response: Response, season: int, phase: str = "reg",
+                             db: Session = Depends(get_db)):
+    """Safe receiving-yards floors for the next scheduled week."""
+    response.headers["Cache-Control"] = f"public, max-age={CACHE_SECONDS}"
+    return receiving_floor_report(db, season, phase)
+
+
+@router.get("/modeling/receiving-floor/backtest")
+def modeling_receiving_floor_backtest(response: Response, season: int | None = None,
+                                      db: Session = Depends(get_db)):
+    """Walk-forward backtest windows with realized floor hit rates."""
+    response.headers["Cache-Control"] = f"public, max-age={CACHE_SECONDS}"
+    if season is None:
+        season = latest_season(db)
+    if season is None:
+        return {"windows": []}
+    return floor_backtest(db, season)
 
 
 # --- coaching views -------------------------------------------------------

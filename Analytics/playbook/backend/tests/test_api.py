@@ -158,3 +158,84 @@ def test_heatmap_redzone_matchup_excludes_plays_outside_red_zone(client, session
     # the red-zone response keeps the yl=8 play and drops the yl=60 play
     assert left_deep_attempts(full) - left_deep_attempts(red) >= 1
     assert left_deep_attempts(red) >= 1
+
+
+# --- receiving floor ---------------------------------------------------------
+
+def _seed_floor(session):
+    """2024 history with one labelled example (week 5) and AAA/BBB scheduled in week 6."""
+    from tests.test_receiving_floor import _game, _history_2023, _seed, NAME, W1
+    _history_2023(session, "AAA", [(W1, NAME)])
+    _seed(session)
+    _game(session, 2024, 6, "AAA", "BBB", status="scheduled")
+    session.commit()
+
+
+def test_receiving_floor_endpoint_empty_when_nothing_scheduled(client):
+    r = client.get("/api/modeling/receiving-floor", params={"season": 2030, "phase": "reg"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["games"] == [] and body["note"]
+    assert body["safe"] is False and body["verified_season"] is None
+
+
+def test_receiving_floor_endpoint_shape(client, session):
+    _seed_floor(session)
+    r = client.get("/api/modeling/receiving-floor", params={"season": 2024, "phase": "reg"})
+    assert r.status_code == 200
+    assert r.headers["Cache-Control"] == "public, max-age=300"
+    body = r.json()
+    assert set(body) == {"season", "phase", "cutoff", "safe", "verified_season",
+                         "verified_hit_rate", "games", "note"}
+    assert body["cutoff"] is None  # nothing earlier than 2024 to tune on
+    (game,) = body["games"]
+    assert (game["week"], game["home"], game["away"]) == (6, "AAA", "BBB")
+    (rec,) = game["receivers"]
+    assert rec["edge_bin"] in {"tough", "neutral", "soft"}
+    assert list(rec["yard_probs"]) == [str(t) for t in range(10, 101, 10)]
+    assert list(rec["catch_probs"]) == [str(k) for k in range(2, 9)]
+    for probs in (rec["yard_probs"], rec["catch_probs"]):
+        vals = list(probs.values())
+        assert vals == sorted(vals, reverse=True)
+    # untuned: floors still come from the first ladder value
+    from app.analytics.receiving_floor_model import CUTOFF_LADDER
+    expected = [int(t) for t, p in rec["yard_probs"].items() if p >= CUTOFF_LADDER[0]]
+    assert rec["floor"] == (max(expected) if expected else None)
+
+
+def test_receiving_floor_non_reg_phase_returns_no_games(client, session):
+    _seed_floor(session)
+    r = client.get("/api/modeling/receiving-floor", params={"season": 2024, "phase": "post"})
+    assert r.status_code == 200 and r.json()["games"] == []
+
+
+def test_backtest_endpoint_returns_windows_list(client):
+    r = client.get("/api/modeling/receiving-floor/backtest")
+    assert r.status_code == 200
+    assert r.json() == {"windows": []}
+    assert r.headers["Cache-Control"] == "public, max-age=300"
+
+
+def _window(rate, test_season=2025):
+    return {"windows": [{"train_seasons": [], "tune_season": test_season - 1,
+                         "test_season": test_season, "games": 1, "tuned": True,
+                         "cutoff": 0.9, "floor_cutoff_used": 0.9, "floor_games": 1,
+                         "floor_hit_rate": rate, "calibration": {}}]}
+
+
+@pytest.mark.parametrize("rate,safe", [(0.85, False), (0.90, True), (None, False)])
+def test_safe_label_follows_latest_test_hit_rate(client, monkeypatch, rate, safe):
+    from app.analytics import receiving_floor_model as m
+    monkeypatch.setattr(m, "backtest", lambda examples: _window(rate))
+    body = client.get("/api/modeling/receiving-floor",
+                      params={"season": 2030, "phase": "reg"}).json()
+    assert body["safe"] is safe
+    assert body["verified_season"] == 2025 and body["verified_hit_rate"] == rate
+
+
+def test_safe_label_false_when_no_windows(client, monkeypatch):
+    from app.analytics import receiving_floor_model as m
+    monkeypatch.setattr(m, "backtest", lambda examples: {"windows": []})
+    body = client.get("/api/modeling/receiving-floor", params={"season": 2030}).json()
+    assert body["safe"] is False
+    assert body["verified_season"] is None and body["verified_hit_rate"] is None

@@ -11,7 +11,12 @@ from dataclasses import dataclass
 from statistics import median
 from typing import Sequence
 
-from app.analytics.receiving_floor import Example
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.analytics.receiving_floor import Example, build_examples, build_upcoming
+from app.cache import TTLCache
+from app.db.models import Game
 from app.ml.naive_bayes import (
     CategoricalNB,
     at_least,
@@ -193,3 +198,105 @@ def backtest(examples: Sequence[Example], windows=BACKTEST_WINDOWS) -> dict:
         if train and tune and test:
             out.append(_run_window(train, tune, test, train_seasons, tune_season, test_season))
     return {"windows": out}
+
+
+# --- report ------------------------------------------------------------------
+
+ACTIVE_NOTE = ("This tool has no injury or inactive data. "
+               "Confirm a player is active before using any number.")
+
+# Holds Example lists and report/backtest dicts. league_cache is documented as
+# plain scalars only, so the floor gets its own cache.
+_floor_cache = TTLCache(ttl=3600.0, maxsize=8)
+
+
+def clear_floor_cache() -> None:
+    _floor_cache.clear()
+
+
+def _examples_for(session: Session, season: int) -> list[Example]:
+    def build() -> list[Example]:
+        first = session.scalar(select(func.min(Game.season)).where(Game.phase == "reg"))
+        if first is None or first > season:
+            return []
+        return build_examples(session, range(first, season + 1))
+    return _floor_cache.get_or_set(("rf_examples", season), build)
+
+
+def latest_season(session: Session) -> int | None:
+    return session.scalar(select(func.max(Game.season)))
+
+
+def floor_backtest(session: Session, season: int) -> dict:
+    return _floor_cache.get_or_set(
+        ("rf_backtest", season), lambda: backtest(_examples_for(session, season)))
+
+
+def _live_cutoff(labelled: Sequence[Example], season: int) -> float | None:
+    earlier = sorted({e.season for e in labelled if e.season < season})
+    if not earlier:
+        return None
+    tune_season = earlier[-1]
+    train = [e for e in labelled if e.season < tune_season]
+    tune = [e for e in labelled if e.season == tune_season]
+    if not train or not tune:
+        return None
+    try:
+        model = fit_model(train)
+        return tune_cutoff([(predict(model, e).yard_probs, e.yards) for e in tune])
+    except ValueError:
+        return None
+
+
+def _build_report(session: Session, season: int, phase: str) -> dict:
+    out = {"season": season, "phase": phase, "cutoff": None, "safe": False,
+           "verified_season": None, "verified_hit_rate": None, "games": [],
+           "note": ACTIVE_NOTE}
+    windows = backtest(_examples_for(session, season))["windows"]
+    if windows:
+        last = windows[-1]
+        rate = last["floor_hit_rate"]
+        out["verified_season"] = last["test_season"]
+        out["verified_hit_rate"] = rate
+        out["safe"] = rate is not None and rate >= TARGET_HIT_RATE
+    if phase != "reg":
+        return out
+
+    upcoming = build_upcoming(session, season)
+    if not upcoming:
+        return out
+    labelled = [e for e in _examples_for(session, season)
+                if e.yards is not None and e.catches is not None]
+    if not labelled:
+        return out
+    model = fit_model(labelled)
+    cutoff = _live_cutoff(labelled, season)
+    out["cutoff"] = cutoff
+    used = cutoff if cutoff is not None else CUTOFF_LADDER[0]
+
+    game_ids = {e.game_id for e in upcoming}
+    rows = {g.id: g for g in session.scalars(select(Game).where(Game.id.in_(game_ids)))}
+    by_game: dict[str, list[dict]] = {}
+    for e in upcoming:
+        pred = predict(model, e)
+        by_game.setdefault(e.game_id, []).append({
+            "player_id": e.player_id, "name": e.name, "team": e.team,
+            "opponent": e.opponent, "edge_bin": edge_label(model, e.edge),
+            "floor": safe_floor(pred.yard_probs, used),
+            "yard_probs": {str(t): round(p, 4) for t, p in pred.yard_probs.items()},
+            "catch_probs": {str(k): round(p, 4) for k, p in pred.catch_probs.items()},
+        })
+    games = []
+    for gid, receivers in by_game.items():
+        g = rows[gid]
+        receivers.sort(key=lambda r: (r["floor"] is None, -(r["floor"] or 0), r["name"]))
+        games.append({"game_id": gid, "week": g.week, "home": g.home_team,
+                      "away": g.away_team, "receivers": receivers})
+    games.sort(key=lambda x: (x["week"], x["game_id"]))
+    out["games"] = games
+    return out
+
+
+def receiving_floor_report(session: Session, season: int, phase: str) -> dict:
+    return _floor_cache.get_or_set(
+        ("rf_report", season, phase), lambda: _build_report(session, season, phase))
