@@ -245,6 +245,35 @@ def test_traded_player_earlier_games_with_other_team_count_as_played(session):
     assert examples[0].recent_yards == (15, 30, 45, 60)
 
 
+def test_opponent_receivers_in_ranking_games_do_not_count(session):
+    for pid in ("W1", "W2", "W3", "W4"):
+        _player(session, pid)
+    for i in range(3):
+        _player(session, f"X{i}", team="OPP")
+    rows = {"W1": _four(9), "W2": _four(7), "W3": _four(5), "W4": _four(3)}
+    target = _seed(session, rows)
+    # Opponent WRs with huge target counts in AAA's own ranking games.
+    for week in (1, 2, 3, 4):
+        gid = _gid(SEASON, week, f"O{week}", "AAA")
+        for i in range(3):
+            _stat(session, gid, f"X{i}", f"O{week}", yds=200, targets=50)
+    session.commit()
+    assert _slots(build_examples_ii(session), target) == [("W1", 1), ("W2", 2), ("W3", 3)]
+
+
+def test_player_on_the_other_side_of_the_game_is_not_labelled_for_old_team(session):
+    for pid in ("W1", "W2", "W3", "W4"):
+        _player(session, pid)
+    rows = {"W1": _four(9), "W2": _four(7), "W3": _four(5), "W4": _four(3)}
+    # W1 was traded to BBB and plays against AAA in the target game.
+    target = _seed(session, rows, target_rows={"W2": (1, 30), "W3": (1, 30), "W4": (1, 30)})
+    _stat(session, target, "W1", "BBB", yds=90, rec=6, targets=10)
+    session.commit()
+    examples = build_examples_ii(session)
+    assert _slots(examples, target) == [("W2", 2), ("W3", 3)]
+    assert _slots(examples, target, team="BBB") == []
+
+
 def test_other_seasons_are_ignored(session):
     for pid in ("W1", "W2", "W3", "W4"):
         _player(session, pid)
