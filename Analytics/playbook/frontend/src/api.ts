@@ -327,6 +327,50 @@ async function attempt<T>(path: string): Promise<T> {
   }
 }
 
+export interface ReceivingFloorReceiver {
+  player_id: string
+  name: string
+  team: string
+  opponent: string
+  edge_bin: 'tough' | 'neutral' | 'soft'
+  floor: number | null
+  yard_probs: Record<string, number>
+  catch_probs: Record<string, number>
+}
+export interface ReceivingFloorGame {
+  game_id: string
+  week: number
+  home: string
+  away: string
+  receivers: ReceivingFloorReceiver[]
+}
+export interface ReceivingFloorReport {
+  season: number
+  phase: string
+  cutoff: number | null
+  cutoff_source: 'tuned' | 'default'
+  safe: boolean
+  verified_season: number | null
+  verified_hit_rate: number | null
+  verified_floor_games: number | null
+  games: ReceivingFloorGame[]
+  note: string
+}
+export interface CalibrationBucket { low: number; high: number; n: number; predicted: number; actual: number }
+export interface BacktestWindow {
+  train_seasons: number[]
+  tune_season: number
+  test_season: number
+  games: number
+  tuned: boolean
+  cutoff: number | null
+  floor_cutoff_used: number
+  floor_games: number
+  floor_hit_rate: number | null
+  calibration: { yards: CalibrationBucket[]; catches: CalibrationBucket[] }
+}
+export interface ReceivingFloorBacktest { windows: BacktestWindow[] }
+
 async function get<T>(path: string): Promise<T> {
   for (let i = 0; ; i++) {
     try {
@@ -560,6 +604,10 @@ export const api = {
     get<CoachDefense>(`/api/coach/defense?team=${abbr}&season=${season}&phase=${phase}`),
   heatmapUpcoming: (season: number, phase: string) =>
     get<UpcomingMatchupsResponse>(`/api/heatmap/upcoming?season=${season}&phase=${phase}`),
+  receivingFloor: (season: number, phase: string) =>
+    get<ReceivingFloorReport>(`/api/modeling/receiving-floor?season=${season}&phase=${phase}`),
+  receivingFloorBacktest: (season: number) =>
+    get<ReceivingFloorBacktest>(`/api/modeling/receiving-floor/backtest?season=${season}`),
   heatmapMatchup: (teamA: string, teamB: string, season: number, phase: string, games: number = 4) =>
     get<MatchupHeatmap>(`/api/heatmap/matchup?teamA=${teamA}&teamB=${teamB}&season=${season}&phase=${phase}&games=${games}`),
   redzoneMatchup: (teamA: string, teamB: string, season: number, phase: string, games: number = 16) =>

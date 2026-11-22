@@ -396,3 +396,16 @@ h2.section small { font-weight: 400; }
 .teams-grid:not(:has(.yard-rows)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (min-width: 1000px) { .teams-grid:not(:has(.yard-rows)) { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 599px) { .teams-grid:not(:has(.yard-rows)) { grid-template-columns: 1fr; } }
+
+/* --- data modeling page ------------------------------------------------------ */
+.dm-scroll { overflow-x: auto; }
+.dm-scroll table.data td.dm-p { text-align: right; font-variant-numeric: tabular-nums; }
+.dm-game { margin: var(--s-4, 24px) 0 var(--s-1, 6px); font-size: 15px; font-weight: 600; }
+.dm-game .note { font-weight: 400; }
+.dm-tag { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-2); }
+.dm-tag.soft { color: var(--good); }
+.dm-tag.tough { color: var(--bad); }
+.dm-sub { color: var(--muted); font-size: 12px; font-weight: 400; }
+.dm-bt { margin-top: var(--s-5, 36px); border-top: 1px solid var(--grid); padding-top: var(--s-3, 16px); }
+.dm-bt details { margin: 6px 0 12px; }
+.dm-bt summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
