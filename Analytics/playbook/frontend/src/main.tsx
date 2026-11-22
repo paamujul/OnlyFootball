@@ -12,6 +12,7 @@ import CoachPage from './pages/CoachPage'
 import CoachIndexPage from './pages/CoachIndexPage'
 import HeatmapPage from './pages/HeatmapPage'
 import DataModelingPage from './pages/DataModelingPage'
+import DataModelingIIPage from './pages/DataModelingIIPage'
 
 const router = createBrowserRouter([
   {
@@ -27,6 +28,7 @@ const router = createBrowserRouter([
       { path: 'coach/:abbr', element: <CoachPage /> },
       { path: 'heatmap', element: <HeatmapPage /> },
       { path: 'data-modeling', element: <DataModelingPage /> },
+      { path: 'data-modeling-ii', element: <DataModelingIIPage /> },
       { path: 'red-zone', element: <Navigate to="/heatmap" replace /> },
     ],
   },

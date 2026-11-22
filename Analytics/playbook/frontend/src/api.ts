@@ -373,6 +373,31 @@ export interface BacktestWindow {
 }
 export interface ReceivingFloorBacktest { windows: BacktestWindow[] }
 
+export interface IIBacktestWindow {
+  games: number
+  tuned: boolean
+  cutoff: number | null
+  floor_cutoff_used: number
+  floor_games: number
+  floor_hit_rate: number | null
+  calibration: { yards: CalibrationBucket[]; catches: CalibrationBucket[] }
+  train_weeks: number[]
+  tune_weeks: number[]
+  test_weeks: number[]
+}
+export interface ReceivingFloorIIReport {
+  season: number
+  cutoff: number | null
+  cutoff_used: number
+  cutoff_source: 'tuned' | 'default'
+  safe: boolean
+  verified_hit_rate: number | null
+  verified_floor_games: number | null
+  backtest: IIBacktestWindow | null
+  games: ReceivingFloorGame[]
+  note: string
+}
+
 interface GetOptions { timeoutMs?: number; retries?: number }
 
 // The first request after each hourly cache expiry computes the model (about 8 s locally).
@@ -616,6 +641,8 @@ export const api = {
     get<ReceivingFloorReport>(`/api/modeling/receiving-floor?season=${season}&phase=${phase}`, COLD_REQUEST),
   receivingFloorBacktest: (season: number) =>
     get<ReceivingFloorBacktest>(`/api/modeling/receiving-floor/backtest?season=${season}`, COLD_REQUEST),
+  receivingFloorII: () =>
+    get<ReceivingFloorIIReport>('/api/modeling/receiving-floor-ii', COLD_REQUEST),
   heatmapMatchup: (teamA: string, teamB: string, season: number, phase: string, games: number = 4) =>
     get<MatchupHeatmap>(`/api/heatmap/matchup?teamA=${teamA}&teamB=${teamB}&season=${season}&phase=${phase}&games=${games}`),
   redzoneMatchup: (teamA: string, teamB: string, season: number, phase: string, games: number = 16) =>

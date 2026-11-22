@@ -63,6 +63,7 @@ export default function App() {
           <NavLink to="/coach" className={({ isActive }) => (isActive ? 'active' : '')}>Coaching</NavLink>
           <NavLink to="/heatmap" className={({ isActive }) => (isActive ? 'active' : '')}>Heat map</NavLink>
           <NavLink to="/data-modeling" className={({ isActive }) => (isActive ? 'active' : '')}>Data modeling</NavLink>
+          <NavLink to="/data-modeling-ii" className={({ isActive }) => (isActive ? 'active' : '')}>Data modeling II</NavLink>
         </nav>
         <div className="spacer" />
         <SeasonPicker />
