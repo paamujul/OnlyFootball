@@ -120,7 +120,7 @@ class _Index:
         espn_ids = {row[1] for row in rows if row[1].startswith("espn:")}
         espn_ids.update(p.receiver_id for plist in self.plays_by_game.values() for p in plist
                         if p.receiver_id and p.receiver_id.startswith("espn:"))
-        self.canon: dict[str, str] = _espn_to_gsis(session, espn_ids) if espn_ids else {}
+        self.canon: dict[str, str] = _safe_espn_to_gsis(session, espn_ids)
         player_rows: dict[str, Player] = {row[5].id: row[5] for row in rows}
         missing = set(self.canon.values()) - set(player_rows)
         if missing:
@@ -197,8 +197,11 @@ class _Index:
             self.ambiguous.add((pkey[1], pkey[0]))
 
         played: dict[str, list[_Played]] = defaultdict(list)
-        for (pid, _), entry in played_by_key.items():
+        # (game_id, team) pairs with at least one played entry: games whose rows are loaded.
+        self.covered: set[tuple[str, str]] = set()
+        for (pid, game_id), entry in played_by_key.items():
             played[pid].append(entry)
+            self.covered.add((game_id, self.stats[(game_id, pid)].team))
         for lst in played.values():
             lst.sort(key=lambda p: p.order)
         self.played = dict(played)
@@ -299,6 +302,40 @@ class _Index:
 _ZONE_KEYS_SET = frozenset(_ZONE_KEYS)
 
 
+def _safe_espn_to_gsis(session: Session, espn_ids: set[str]) -> dict[str, str]:
+    """``usage._espn_to_gsis`` minus the mappings that could merge two people.
+
+    Dropped: a gsis id claimed by more than one espn id, and a gsis id whose
+    normalized name is shared by another gsis player on the same team. Dropped
+    espn ids stay unresolved.
+    """
+    if not espn_ids:
+        return {}
+    mapping = _espn_to_gsis(session, espn_ids)
+    if not mapping:
+        return {}
+    claims = Counter(mapping.values())
+    mapping = {e: g for e, g in mapping.items() if claims[g] == 1}
+    targets = {
+        pl.id: pl for pl in session.scalars(select(Player).where(Player.id.in_(set(mapping.values()))))
+    }
+    teams = {pl.team for pl in targets.values() if pl.team}
+    names_on_team: Counter = Counter()
+    if teams:
+        for pid, name, team in session.execute(
+            select(Player.id, Player.name, Player.team)
+            .where(Player.team.in_(teams), ~Player.id.startswith("espn:"))
+        ):
+            names_on_team[(team, _norm_name(name))] += 1
+    safe = {}
+    for espn_id, gsis_id in mapping.items():
+        pl = targets.get(gsis_id)
+        if pl is not None and pl.team and names_on_team[(pl.team, _norm_name(pl.name))] > 1:
+            continue
+        safe[espn_id] = gsis_id
+    return safe
+
+
 def build_examples(session: Session, seasons: Sequence[int]) -> list[Example]:
     """One example per qualifying receiver in each completed regular-season game."""
     seasons = sorted(set(seasons))
@@ -343,9 +380,10 @@ def build_upcoming(session: Session, season: int) -> list[Example]:
         if latest.order >= (season, next_week):
             continue
         team = idx.stats[(latest.game_id, pid)].team
-        # He must have played in his team's latest completed game.
-        team_games = idx.team_games.get((season, team))
-        if not team_games or team_games[-1].id != latest.game_id:
+        # He must have played in his team's latest completed game that has rows loaded.
+        covered = [g for g in idx.team_games.get((season, team), ())
+                   if (g.id, team) in idx.covered]
+        if not covered or covered[-1].id != latest.game_id:
             continue
         game = scheduled.get(team)
         if game is None:

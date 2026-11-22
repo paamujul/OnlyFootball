@@ -308,8 +308,13 @@ def test_build_upcoming_requires_playing_in_teams_latest_game(session):
         if week < 4:
             _stat(session, gid, "00-MOVED", "ZZZ", yds=30)
             _snap(session, gid, 2024, week, "Moved Guy", "ZZZ", 1.0)
+        else:
+            # A teammate's rows make ZZZ's week-4 game a covered (loaded) game.
+            _stat(session, gid, "00-ZMATE", "ZZZ", yds=5)
+            _snap(session, gid, 2024, week, "Zed Mate", "ZZZ", 0.3)
         ygid = _game(session, 2024, week, f"Y{week}", "YYY")
         _pass(session, ygid, f"Y{week}", "YYY", "left", "short", epa=0.3)
+    session.add(Player(id="00-ZMATE", name="Zed Mate", position="WR", team="ZZZ"))
     _game(session, 2024, 5, "ZZZ", "YYY", status="scheduled")
     session.commit()
     assert [e.player_id for e in build_upcoming(session, 2024)] == [W1]
@@ -373,3 +378,69 @@ def test_espn_receiver_id_targets_count_for_canonical_player(session):
     right_deep = [z[:2] for z in PASS_ZONES].index(("right", "deep"))
     assert scores[right_deep] != 0.0
     assert math.isclose(ex.edge, scores[right_deep])
+
+
+def _history_2023(s, team, players, weeks=(1, 2, 3, 4)):
+    """Prior-season games so a receiver qualifies early in 2024."""
+    for week in weeks:
+        gid = _game(s, 2023, week, team, f"P{week}")
+        for pid, name in players:
+            _stat(s, gid, pid, team, yds=30)
+            _snap(s, gid, 2023, week, name, team, 1.0)
+
+
+def test_build_upcoming_uses_latest_covered_team_game(session):
+    _history_2023(session, "AAA", [(W1, NAME)])
+    target = _seed(session, target_status="scheduled")
+    # AAA's week-4 game is final but its stat and snap rows are not loaded yet.
+    week4 = _gid(2024, 4, "O4", "AAA")
+    session.execute(delete(PlayerGameStat).where(PlayerGameStat.game_id == week4))
+    session.execute(delete(SnapCount).where(SnapCount.game_id == week4))
+    # ZZZ has no covered 2024 game at all; its 2023 receiver must just drop out.
+    session.add(Player(id="00-OLD", name="Old Guy", position="WR", team="ZZZ"))
+    _history_2023(session, "ZZZ", [("00-OLD", "Old Guy")])
+    for week in (1, 2, 3, 4):
+        gid = _game(session, 2024, week, "ZZZ", f"Q{week}")
+        _pass(session, gid, "ZZZ", f"Q{week}", "left", "short", epa=0.4)
+        ygid = _game(session, 2024, week, f"Y{week}", "YYY")
+        _pass(session, ygid, f"Y{week}", "YYY", "left", "short", epa=0.3)
+    _game(session, 2024, 5, "ZZZ", "YYY", status="scheduled")
+    session.commit()
+    upcoming = build_upcoming(session, 2024)
+    assert [(e.player_id, e.game_id, e.recent_yards) for e in upcoming] == [
+        (W1, target, (30, 30, 11, 22, 33))]
+
+
+def test_build_upcoming_week_one_is_empty(session):
+    session.add(Player(id=W1, name=NAME, position="WR", team="AAA"))
+    _history_2023(session, "AAA", [(W1, NAME)], weeks=(1, 2, 3, 4, 5, 6))
+    _game(session, 2024, 1, "AAA", "BBB", status="scheduled")
+    session.commit()
+    assert build_upcoming(session, 2024) == []
+
+
+def test_two_espn_ids_claiming_one_gsis_id_are_not_merged(session):
+    from app.analytics.receiving_floor import _Index
+    from app.analytics.usage import _espn_to_gsis
+    _seed(session)
+    session.add_all([Player(id="espn:111", name=NAME, team="AAA"),
+                     Player(id="espn:222", name=NAME, team="AAA")])
+    _stat(session, _gid(2024, 4, "O4", "AAA"), "espn:111", "AAA", yds=999)
+    _pass(session, _gid(2024, 3, "O3", "AAA"), "AAA", "O3", "left", "short", receiver="espn:222")
+    session.commit()
+    assert _espn_to_gsis(session, {"espn:111", "espn:222"}) == {"espn:111": W1, "espn:222": W1}
+    assert _Index(session, 2023, 2024).canon == {}
+    build_examples(session, [2024])  # no error
+
+
+def test_espn_jr_is_not_merged_into_gsis_sr_teammate(session):
+    from app.analytics.receiving_floor import _Index
+    from app.analytics.usage import _espn_to_gsis
+    _seed(session)
+    session.add_all([Player(id="00-SR", name=NAME + " Sr.", position="WR", team="AAA"),
+                     Player(id="espn:333", name=NAME + " Jr.", team="AAA")])
+    _stat(session, _gid(2024, 2, "O2", "AAA"), "espn:333", "AAA", yds=999)
+    session.commit()
+    assert _espn_to_gsis(session, {"espn:333"})  # the raw helper would merge it
+    assert _Index(session, 2023, 2024).canon == {}
+    build_examples(session, [2024])  # no error
