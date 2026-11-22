@@ -428,3 +428,23 @@ def test_repeated_requests_return_equal_payloads(client, session, monkeypatch):
     m.clear_floor_cache()
     fresh = client.get("/api/modeling/receiving-floor", params={"season": 2025}).json()
     assert first == again == fresh and first["games"]
+
+
+def test_junk_requests_cannot_evict_examples_cache(client, session, monkeypatch):
+    from tests.test_receiving_floor import _season_examples
+    _seed_games(session, range(2021, 2026))
+    calls = _counting_build(monkeypatch, [e for y in range(2021, 2026)
+                                          for e in _season_examples(y, n=40)])
+    assert client.get("/api/modeling/receiving-floor", params={"season": 2025}).status_code == 200
+    for season in [*range(1, 41), 99999, 1900]:
+        client.get("/api/modeling/receiving-floor", params={"season": season})
+        client.get("/api/modeling/receiving-floor/backtest", params={"season": season})
+    for season in (2024, 2025, 2030):
+        for phase in ("post", "pre"):
+            body = client.get("/api/modeling/receiving-floor",
+                              params={"season": season, "phase": phase}).json()
+            assert body["games"] == [] and body["phase"] == phase
+    for season in range(2021, 2026):
+        client.get("/api/modeling/receiving-floor", params={"season": season})
+        client.get("/api/modeling/receiving-floor/backtest", params={"season": season})
+    assert len(calls) == 1

@@ -208,7 +208,7 @@ ACTIVE_NOTE = ("This tool has no injury or inactive data. "
 
 # Holds Example lists and report/backtest dicts. league_cache is documented as
 # plain scalars only, so the floor gets its own cache.
-_floor_cache = TTLCache(ttl=3600.0, maxsize=8)
+_floor_cache = TTLCache(ttl=3600.0, maxsize=32)
 
 
 def clear_floor_cache() -> None:
@@ -264,13 +264,15 @@ def _live_cutoff(labelled: Sequence[Example], season: int) -> float | None:
         return None
 
 
-def _build_report(session: Session, season: int, phase: str) -> dict:
-    out = {"season": season, "phase": phase, "cutoff": None, "cutoff_source": "default",
-           "safe": False, "verified_season": None, "verified_hit_rate": None,
-           "verified_floor_games": None, "games": [], "note": ACTIVE_NOTE}
-    bounds = season_bounds(session)
-    if bounds is None or not bounds[0] <= season <= bounds[1]:
-        return out
+def _empty_report(season: int, phase: str) -> dict:
+    return {"season": season, "phase": phase, "cutoff": None, "cutoff_source": "default",
+            "safe": False, "verified_season": None, "verified_hit_rate": None,
+            "verified_floor_games": None, "games": [], "note": ACTIVE_NOTE}
+
+
+def _build_report(session: Session, season: int, bounds: tuple[int, int]) -> dict:
+    out = _empty_report(season, "reg")
+    phase = "reg"
     examples = _examples_for(session, season, bounds)
     windows = backtest(examples)["windows"]
     if windows:
@@ -281,8 +283,6 @@ def _build_report(session: Session, season: int, phase: str) -> dict:
         out["verified_floor_games"] = last["floor_games"]
         out["safe"] = (rate is not None and rate >= TARGET_HIT_RATE
                        and last["floor_games"] >= MIN_FLOOR_GAMES)
-    if phase != "reg":
-        return out
 
     upcoming = build_upcoming(session, season)
     if not upcoming:
@@ -321,5 +321,10 @@ def _build_report(session: Session, season: int, phase: str) -> dict:
 
 
 def receiving_floor_report(session: Session, season: int, phase: str) -> dict:
+    # Reject everything that is not a valid (season, "reg") pair before a cache
+    # key exists, so junk requests cannot evict the expensive examples entry.
+    bounds = season_bounds(session)
+    if phase != "reg" or bounds is None or not bounds[0] <= season <= bounds[1]:
+        return _empty_report(season, phase)
     return _floor_cache.get_or_set(
-        ("rf_report", season, phase), lambda: _build_report(session, season, phase))
+        ("rf_report", season, phase), lambda: _build_report(session, season, bounds))
