@@ -479,3 +479,11 @@ def test_junk_requests_cannot_evict_examples_cache(client, session, monkeypatch)
         client.get("/api/modeling/receiving-floor", params={"season": season})
         client.get("/api/modeling/receiving-floor/backtest", params={"season": season})
     assert len(calls) == 1
+
+
+def test_receiving_floor_ii_endpoint(client):
+    r = client.get("/api/modeling/receiving-floor-ii")
+    assert r.status_code == 200
+    assert r.headers["Cache-Control"] == "public, max-age=300"
+    body = r.json()
+    assert body["season"] == 2026 and body["games"] == [] and body["safe"] is False

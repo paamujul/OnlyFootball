@@ -17,6 +17,7 @@ from app.analytics.heatmap import matchup_heatmap, team_field_heatmap, upcoming_
 from app.analytics.lineup_impact import lineup_impact, roster_for_side
 from app.analytics.playbook import (play_caller_for, play_caller_playbook,
                                     team_playbook)
+from app.analytics.receiving_floor_ii_model import receiving_floor_ii_report
 from app.analytics.receiving_floor_model import (floor_backtest, latest_season,
                                                     receiving_floor_report)
 from app.analytics.player_quarters import player_quarter_splits
@@ -171,6 +172,13 @@ def modeling_receiving_floor(response: Response, season: int,
     """Safe receiving-yards floors for the next scheduled week."""
     response.headers["Cache-Control"] = f"public, max-age={CACHE_SECONDS}"
     return receiving_floor_report(db, season, phase)
+
+
+@router.get("/modeling/receiving-floor-ii")
+def modeling_receiving_floor_ii(response: Response, db: Session = Depends(get_db)):
+    """Top-3 receiver floors for the next 2026 week, verified on the latest weeks."""
+    response.headers["Cache-Control"] = f"public, max-age={CACHE_SECONDS}"
+    return receiving_floor_ii_report(db)
 
 
 @router.get("/modeling/receiving-floor/backtest")
