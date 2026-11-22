@@ -337,3 +337,63 @@ def test_upcoming_empty_when_nothing_scheduled(session):
     _seed(session, {"W1": _four(5)})
     assert build_upcoming_ii(session) == []
     assert build_upcoming_ii(session, 2030) == []
+
+
+# --- weekly walk-forward split ------------------------------------------------
+
+from app.analytics.receiving_floor import Example
+from app.analytics.receiving_floor_ii_model import (
+    MIN_TRAIN_EXAMPLES,
+    TEST_WEEKS,
+    TUNE_WEEKS,
+    backtest_weeks,
+)
+
+
+def _ex(week, i, labelled=True):
+    return Example(
+        player_id=f"p{i}", name=f"P{i}", team="AAA", opponent="BBB",
+        game_id=f"2026_{week:02d}_BBB_AAA", season=2026, week=week,
+        edge=((i * 7) % 11) - 5.0,
+        recent_yards=tuple(20 + ((i * 13 + k * 5) % 60) for k in range(4)),
+        yards=(10 + (i * 17) % 90) if labelled else None,
+        catches=((i * 3) % 9) if labelled else None,
+    )
+
+
+def _examples(weeks, per_week=60, labelled=True):
+    return [_ex(w, i, labelled) for w in weeks for i in range(per_week)]
+
+
+def test_window_constants():
+    assert (TEST_WEEKS, TUNE_WEEKS, MIN_TRAIN_EXAMPLES) == (3, 3, 100)
+
+
+def test_backtest_weeks_splits_by_week_without_overlap():
+    r = backtest_weeks(_examples(range(4, 12)))
+    assert r["test_weeks"] == [9, 10, 11]
+    assert r["tune_weeks"] == [6, 7, 8]
+    assert r["train_weeks"] == [4, 5]
+    assert r["games"] == 3 * 60
+    assert not set(r["train_weeks"]) & set(r["tune_weeks"])
+    assert not set(r["tune_weeks"]) & set(r["test_weeks"])
+    assert {"tuned", "cutoff", "floor_cutoff_used", "floor_games",
+            "floor_hit_rate", "calibration"} <= set(r)
+
+
+def test_backtest_weeks_none_when_too_few_weeks():
+    assert backtest_weeks(_examples(range(4, 9))) is None  # no train weeks
+    assert backtest_weeks([]) is None
+
+
+def test_backtest_weeks_none_when_train_too_small():
+    ex = _examples(range(6, 12)) + _examples([4], per_week=MIN_TRAIN_EXAMPLES - 1)
+    assert backtest_weeks(ex) is None
+    ex = _examples(range(6, 12)) + _examples([4], per_week=MIN_TRAIN_EXAMPLES)
+    assert backtest_weeks(ex) is not None
+
+
+def test_backtest_weeks_ignores_unlabelled_rows():
+    ex = _examples(range(4, 12)) + _examples([12, 13], labelled=False)
+    r = backtest_weeks(ex)
+    assert r["test_weeks"] == [9, 10, 11]

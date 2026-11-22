@@ -159,24 +159,21 @@ def calibration_buckets(pairs: Sequence[tuple[float, int]]) -> list[dict]:
     return out
 
 
-def _run_window(
-    model_rows: Sequence[Example], tune_rows: Sequence[Example], test_rows: Sequence[Example],
-    train_seasons: Sequence[int], tune_season: int, test_season: int,
+def evaluate_window(
+    train: Sequence[Example], tune: Sequence[Example], test: Sequence[Example],
 ) -> dict:
-    model = fit_model(model_rows)
-    tune_scored = [(predict(model, e).yard_probs, e.yards) for e in tune_rows]
+    """Fit on train, tune the cutoff on tune, report on test with no re-tuning."""
+    model = fit_model(train)
+    tune_scored = [(predict(model, e).yard_probs, e.yards) for e in tune]
     cutoff = tune_cutoff(tune_scored)
     used = cutoff if cutoff is not None else CUTOFF_LADDER[0]
 
-    test_preds = [(predict(model, e), e) for e in test_rows]
+    test_preds = [(predict(model, e), e) for e in test]
     floor_games, rate = floor_hit_rate([(p.yard_probs, e.yards) for p, e in test_preds], used)
     yard_pairs = [(p.yard_probs[t], int(e.yards >= t)) for p, e in test_preds for t in YARD_THRESHOLDS]
     catch_pairs = [(p.catch_probs[k], int(e.catches >= k)) for p, e in test_preds for k in CATCH_THRESHOLDS]
     return {
-        "train_seasons": list(train_seasons),
-        "tune_season": tune_season,
-        "test_season": test_season,
-        "games": len(test_rows),
+        "games": len(test),
         "tuned": cutoff is not None,
         "cutoff": cutoff,
         "floor_cutoff_used": used,
@@ -186,6 +183,18 @@ def _run_window(
             "yards": calibration_buckets(yard_pairs),
             "catches": calibration_buckets(catch_pairs),
         },
+    }
+
+
+def _run_window(
+    model_rows: Sequence[Example], tune_rows: Sequence[Example], test_rows: Sequence[Example],
+    train_seasons: Sequence[int], tune_season: int, test_season: int,
+) -> dict:
+    return {
+        "train_seasons": list(train_seasons),
+        "tune_season": tune_season,
+        "test_season": test_season,
+        **evaluate_window(model_rows, tune_rows, test_rows),
     }
 
 
