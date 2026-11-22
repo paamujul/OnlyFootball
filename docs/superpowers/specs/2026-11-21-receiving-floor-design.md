@@ -1,6 +1,6 @@
 # Design: "Data modeling" tab, receiving-yards floor (Naive Bayes)
 
-Date: 2026-11-21. Status: draft for approval. All paths are under `Analytics/playbook/`.
+Date: 2026-11-21. Status: awaiting approval. All paths are under `Analytics/playbook/`.
 
 ## Intent and why
 The user builds parlays. For each receiver in an upcoming game they want the **chance of clearing each yardage number** (and each catch count), and a **"safe floor"**: the yardage the receiver reaches in at least 90% of comparable games. They want that 90% to be real, meaning it holds up when the model is tested on games it has not seen.
@@ -35,8 +35,8 @@ Inputs (two, categorical):
 1. **Matchup edge bin** (tough / neutral / soft). The opposing defense's pass-zone edge (the same favorability score as the Heat map, from the defense's previous 4 games) in each of the six zones, weighted by the receiver's share of targets in each zone over his previous 8 games, then binned into three groups (tertiles from the training data).
 2. **Form tier**: the receiver's trailing 4-game receiving-yards figure, grouped into four tiers.
 
-## Outliers (the user's request, my reading, needs confirmation)
-The user asked to normalize the data so one-off outliers like a 90-yard catch **"more impact"** the classifier. I read this as **less** impact, since that is the safe direction for a floor. If the user meant the opposite (more weight on big games), say so and this section changes.
+## Outliers (the user's request, confirmed)
+The user asked to normalize the data so one-off outliers like a 90-yard catch have **less** impact on the classifier (confirmed by the user on 2026-11-21: the safe direction for a floor).
 - Per-game yards used for the **form tier** are capped (winsorized) at the 95th percentile of the training data, and the form tier uses the **median** of the last 4 games when 5 or more are available, otherwise the capped mean.
 - The yardage classes are **top-coded**: 100+ is one class, so a 170-yard game does not stretch the classes.
 
