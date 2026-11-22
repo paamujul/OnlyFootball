@@ -401,6 +401,26 @@ def test_backtest_weeks_ignores_unlabelled_rows():
     assert r["test_weeks"] == [9, 10, 11]
 
 
+def test_backtest_weeks_before_week_drops_the_partial_week_from_the_window():
+    # week 11 has a single final game (a Thursday game), week 12 is upcoming.
+    ex = (_examples([4], per_week=MIN_TRAIN_EXAMPLES) + _examples(range(5, 11))
+          + _examples([11], per_week=4))
+    old = backtest_weeks(ex)
+    assert old["test_weeks"] == [9, 10, 11]  # old behaviour: partial week counts
+    r = backtest_weeks(ex, before_week=11)
+    assert r["test_weeks"] == [8, 9, 10]
+    assert r["tune_weeks"] == [5, 6, 7]
+    assert r["train_weeks"] == [4]
+    assert r["games"] == 3 * 60
+    assert 11 not in r["test_weeks"] + r["tune_weeks"] + r["train_weeks"]
+
+
+def test_backtest_weeks_before_week_none_keeps_old_behaviour():
+    ex = _examples(range(4, 12))
+    assert backtest_weeks(ex, before_week=None) == backtest_weeks(ex)
+    assert backtest_weeks(ex, before_week=12) == backtest_weeks(ex)
+
+
 # --- report -------------------------------------------------------------------
 
 from app.analytics.receiving_floor_ii_model import receiving_floor_ii_report
@@ -461,7 +481,7 @@ def test_thin_window_is_not_verified_even_at_100_percent(
         session, monkeypatch, floor_games, safe):
     _patch_data(monkeypatch, session, _examples(range(4, 12)), _upcoming())
     monkeypatch.setattr(ii_model, "backtest_weeks",
-                        lambda ex: _window(1.0, floor_games))
+                        lambda ex, before_week=None: _window(1.0, floor_games))
     r = receiving_floor_ii_report(session)
     assert r["safe"] is safe
     assert r["cutoff"] == 0.93 and r["cutoff_source"] == "tuned"
@@ -471,7 +491,7 @@ def test_thin_window_is_not_verified_even_at_100_percent(
 def test_untuned_window_is_default_cutoff_and_not_safe(session, monkeypatch):
     _patch_data(monkeypatch, session, _examples(range(4, 12)), _upcoming())
     monkeypatch.setattr(ii_model, "backtest_weeks",
-                        lambda ex: _window(1.0, 100, tuned=False))
+                        lambda ex, before_week=None: _window(1.0, 100, tuned=False))
     r = receiving_floor_ii_report(session)
     assert r["safe"] is False and r["cutoff"] is None
     assert r["cutoff_source"] == "default" and r["cutoff_used"] == 0.90
@@ -496,5 +516,32 @@ def test_report_receivers_carry_slot_and_floor_none_allowed(session, monkeypatch
 def test_hit_rate_boundary_decides_safe(session, monkeypatch, rate, floor_games, safe):
     _patch_data(monkeypatch, session, _examples(range(4, 12)), _upcoming())
     monkeypatch.setattr(ii_model, "backtest_weeks",
-                        lambda ex: _window(rate, floor_games))
+                        lambda ex, before_week=None: _window(rate, floor_games))
     assert receiving_floor_ii_report(session)["safe"] is safe
+
+
+def test_report_window_excludes_partial_week_but_live_fit_keeps_it(session, monkeypatch):
+    # Week 11: one final game, rest scheduled, so the upcoming week is 11.
+    ex = (_examples([4], per_week=MIN_TRAIN_EXAMPLES) + _examples(range(5, 11))
+          + _examples([11], per_week=4))
+    session.add_all([
+        Game(id="2026_11_BBB_AAA", season=2026, phase="reg", week=11,
+             home_team="AAA", away_team="BBB", status="final"),
+        Game(id="2026_11_DDD_CCC", season=2026, phase="reg", week=11,
+             home_team="CCC", away_team="DDD", status="scheduled"),
+    ])
+    session.commit()
+    monkeypatch.setattr(ii_model, "build_examples_ii", lambda s, season=2026: ex)
+    monkeypatch.setattr(ii_model, "build_upcoming_ii", lambda s, season=2026: [])
+    seen = {}
+    real_fit = ii_model.fit_model
+
+    def spy_fit(labelled):
+        seen["fit_weeks"] = {e.week for e in labelled}
+        return real_fit(labelled)
+
+    monkeypatch.setattr(ii_model, "fit_model", spy_fit)
+    r = receiving_floor_ii_report(session)
+    assert 11 in seen["fit_weeks"]  # live model still uses the Thursday game
+    assert r["backtest"]["test_weeks"] == [8, 9, 10]
+    assert 11 not in r["backtest"]["test_weeks"]

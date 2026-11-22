@@ -1,7 +1,7 @@
 """Receiving-floor II: weekly walk-forward split over one season's examples.
 
 Model, features, capping, top-coding and cutoff ladder are the first tab's.
-Only the split differs: the latest completed weeks are the test window, the
+Only the split differs: the latest completed weeks (before the upcoming week) are the test window, the
 weeks before them tune the cutoff, and every earlier week trains the model.
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ from typing import Sequence
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.analytics.receiving_floor import Example
+from app.analytics.receiving_floor import Example, _next_week
 from app.analytics.receiving_floor_ii import SEASON, build_examples_ii, build_upcoming_ii
 from app.analytics.receiving_floor_model import (
     ACTIVE_NOTE,
@@ -32,8 +32,12 @@ TUNE_WEEKS = 3
 MIN_TRAIN_EXAMPLES = 100  # below this the window is skipped (not verified)
 
 
-def backtest_weeks(examples: Sequence[Example]) -> dict | None:
-    labelled = [e for e in examples if e.yards is not None and e.catches is not None]
+def backtest_weeks(examples: Sequence[Example],
+                   before_week: int | None = None) -> dict | None:
+    """Walk-forward split. ``before_week`` (the upcoming week) keeps a partly played
+    week out of the window; ``None`` uses every labelled week."""
+    labelled = [e for e in examples if e.yards is not None and e.catches is not None
+                and (before_week is None or e.week < before_week)]
     weeks = sorted({e.week for e in labelled})
     test_weeks = weeks[-TEST_WEEKS:]
     tune_weeks = weeks[-(TEST_WEEKS + TUNE_WEEKS):-TEST_WEEKS]
@@ -72,7 +76,7 @@ def _build_report(session: Session) -> dict:
     except ValueError:
         return out
 
-    window = backtest_weeks(examples)
+    window = backtest_weeks(examples, before_week=_next_week(session, SEASON))
     out["backtest"] = window
     window_ok = False
     if window is not None:

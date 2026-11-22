@@ -3,7 +3,8 @@
 Every example describes one of a team's top-3 receivers in one regular-season
 game. The top 3 are ranked by targets over the team's previous 4 completed
 games, as of that game, so nothing from the game itself or later moves a
-player's slot. No snap data is used: any stat row is a played game.
+player's slot. Snap counts are used only to record played games (0-yard ones) and to resolve
+name ambiguity, never as a qualification rule.
 
 Ranking comes first and filters second. All eligible WR/TE (not rookies) with a
 row for the team in those games are ranked and the top 3 take slots 1 to 3;
@@ -18,13 +19,17 @@ from collections import defaultdict
 
 from sqlalchemy.orm import Session
 
-from app.analytics.receiving_floor import Example, _Index, _next_week, _Played
+from app.analytics.receiving_floor import (
+    TEAM_WINDOW, Example, _Index, _next_week, _Played)
 from app.db.models import Game
 
 SEASON = 2026
 TOP_N = 3                  # receivers per team per game
 RANK_GAMES = 4             # team games whose targets decide the slots
 MIN_PLAYER_GAMES = 3       # earlier games a receiver needs
+
+assert RANK_GAMES <= TEAM_WINDOW, (
+    "RANK_GAMES slices the index's TEAM_WINDOW games; raising it past TEAM_WINDOW does nothing")
 
 
 class _Top3:
