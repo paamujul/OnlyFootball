@@ -5,6 +5,7 @@
     python -m app.cli poll-once               one live ESPN cycle, then exit
     python -m app.cli refresh-nflverse 2026   nflverse refresh + sync_log prune
     python -m app.cli backfill-nflverse 2025  one season from nflverse
+    python -m app.cli sync-rookies 2021 2025  rookie years from nflverse rosters
     python -m app.cli backfill-espn 2026 pre  one ESPN phase (pre|reg|post)
     python -m app.cli coaches-review          what in coaches.yml still needs a human
     python -m app.cli train 2025              fit the play-call model (see below)
@@ -63,6 +64,18 @@ def _cmd_backfill_nflverse(season: int) -> int:
     out = backfill_season(season)
     print(f"nflverse {season}: {out}")
     return 1 if out.get("failed") else 0
+
+
+def _cmd_sync_rookies(first: int, last: int) -> int:
+    from app.data.nflverse_source import sync_rookie_years
+    failed = 0
+    for season in range(first, last + 1):
+        try:
+            print(f"rookies {season}: {sync_rookie_years(season)}")
+        except Exception as e:
+            failed += 1
+            print(f"rookies {season} failed: {e}")
+    return 1 if failed else 0
 
 
 def _cmd_train(season: int) -> int:
@@ -196,6 +209,8 @@ def main() -> None:
         "poll-once": lambda: _cmd_poll_once(),
         "refresh-nflverse": lambda: _cmd_refresh_nflverse(_arg_int(rest, 0, "season")),
         "backfill-nflverse": lambda: _cmd_backfill_nflverse(_arg_int(rest, 0, "season")),
+        "sync-rookies": lambda: _cmd_sync_rookies(
+            _arg_int(rest, 0, "first_season"), _arg_int(rest, 1, "last_season")),
         "train": lambda: _cmd_train(_arg_int(rest, 0, "season")),
         "coaches-review": lambda: _cmd_coaches_review(
             int(rest[0]) if rest else None),

@@ -38,6 +38,8 @@ class Player(Base):
     position: Mapped[str | None] = mapped_column(String(8))
     team: Mapped[str | None] = mapped_column(String(4), index=True)
     headshot: Mapped[str | None] = mapped_column(String(512))
+    # First NFL season, from nflverse rosters; null until sync_rookie_years runs.
+    rookie_year: Mapped[int | None] = mapped_column(Integer)
 
 
 class Game(Base):

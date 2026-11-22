@@ -16,7 +16,7 @@ os.environ.setdefault("NFLREADPY_CACHE_DIR", str(CACHE_DIR))
 
 import nflreadpy  # noqa: E402  (env vars must be set before import)
 import polars as pl  # noqa: E402
-from sqlalchemy import delete, text  # noqa: E402
+from sqlalchemy import delete, select, text, update  # noqa: E402
 
 from app.db.models import (  # noqa: E402
     Coach, CoachingStaff, DepthChartEntry, Game, Play, Player, PlayerGameStat,
@@ -612,6 +612,42 @@ def sync_snap_counts(season: int) -> int:
     return n
 
 
+def sync_rookie_years(season: int) -> int:
+    """Store each rostered player's rookie year on `players`.
+
+    rookie_year = first non-null of the roster's rookie_year, entry_year,
+    season - years_exp. Only existing players are updated; none are created.
+    Returns the number of players updated.
+    """
+    try:
+        df = nflreadpy.load_rosters([season])
+    except Exception as e:
+        with db_session() as s:
+            _log(s, f"rookies {season}", "error", message=str(e))
+        return 0
+    derived: dict[str, int] = {}
+    for r in df.to_dicts():
+        gsis = r.get("gsis_id")
+        if not gsis:
+            continue
+        year = r.get("rookie_year")
+        if year is None:
+            year = r.get("entry_year")
+        if year is None and r.get("years_exp") is not None:
+            year = season - int(r["years_exp"])
+        if year is not None:
+            derived[gsis] = int(year)
+    with db_session() as s:
+        known = set(s.scalars(select(Player.id).where(Player.id.in_(list(derived)))))
+        n = 0
+        for pid in known:
+            s.execute(update(Player).where(Player.id == pid)
+                      .values(rookie_year=derived[pid]))
+            n += 1
+        _log(s, f"rookies {season}", "ok", rows=n)
+    return n
+
+
 def backfill_season(season: int) -> dict[str, int]:
     """Full nflverse backfill for one season.
 
@@ -630,6 +666,7 @@ def backfill_season(season: int) -> dict[str, int]:
         ("player_stats", lambda: sync_players_and_stats(season), ("schedules",)),
         ("plays", lambda: sync_pbp(season), ("schedules",)),
         ("snap_counts", lambda: sync_snap_counts(season), ()),
+        ("rookies", lambda: sync_rookie_years(season), ()),
         # coaching_staff reads a checked-in file and cross-checks against
         # load_schedules; it needs no table of ours, hence no requires edge.
         ("coaching_staff", lambda: sync_coaching_staff(season), ()),
