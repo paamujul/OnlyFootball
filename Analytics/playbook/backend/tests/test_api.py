@@ -177,6 +177,7 @@ def test_receiving_floor_endpoint_empty_when_nothing_scheduled(client):
     body = r.json()
     assert body["games"] == [] and body["note"]
     assert body["safe"] is False and body["verified_season"] is None
+    assert body["cutoff_used"] == 0.90
 
 
 def test_receiving_floor_endpoint_shape(client, session):
@@ -187,8 +188,10 @@ def test_receiving_floor_endpoint_shape(client, session):
     body = r.json()
     assert set(body) == {"season", "phase", "cutoff", "safe", "verified_season",
                          "verified_hit_rate", "games", "note",
-                         "cutoff_source", "verified_floor_games"}
+                         "cutoff_source", "verified_floor_games", "cutoff_used"}
     assert body["cutoff"] is None and body["cutoff_source"] == "default"
+    from app.analytics.receiving_floor_model import CUTOFF_LADDER as _L
+    assert body["cutoff_used"] == _L[0]
     (game,) = body["games"]
     assert (game["week"], game["home"], game["away"]) == (6, "AAA", "BBB")
     (rec,) = game["receivers"]
@@ -217,9 +220,9 @@ def test_backtest_endpoint_returns_windows_list(client):
     assert r.headers["Cache-Control"] == "public, max-age=300"
 
 
-def _window(rate, floor_games=100, test_season=2025):
+def _window(rate, floor_games=100, test_season=2025, tuned=True):
     return {"windows": [{"train_seasons": [], "tune_season": test_season - 1,
-                         "test_season": test_season, "games": 1, "tuned": True,
+                         "test_season": test_season, "games": 1, "tuned": tuned,
                          "cutoff": 0.9, "floor_cutoff_used": 0.9, "floor_games": floor_games,
                          "floor_hit_rate": rate, "calibration": {}}]}
 
@@ -231,11 +234,39 @@ def test_safe_label_needs_rate_and_sample(client, session, monkeypatch, rate, fl
     from app.analytics import receiving_floor_model as m
     _seed_floor(session)
     monkeypatch.setattr(m, "backtest", lambda examples: _window(rate, floor_games))
+    monkeypatch.setattr(m, "_live_cutoff", lambda labelled, season: 0.90)
     body = client.get("/api/modeling/receiving-floor",
                       params={"season": 2024, "phase": "reg"}).json()
     assert body["safe"] is safe
     assert body["verified_season"] == 2025 and body["verified_hit_rate"] == rate
     assert body["verified_floor_games"] == floor_games
+
+
+def test_safe_false_when_latest_window_not_tuned(client, session, monkeypatch):
+    from app.analytics import receiving_floor_model as m
+    _seed_floor(session)
+    monkeypatch.setattr(m, "backtest", lambda examples: _window(0.95, 250, tuned=False))
+    monkeypatch.setattr(m, "_live_cutoff", lambda labelled, season: 0.90)
+    body = client.get("/api/modeling/receiving-floor", params={"season": 2024}).json()
+    assert body["safe"] is False and body["verified_hit_rate"] == 0.95
+
+
+def test_safe_false_when_live_cutoff_is_default(client, session, monkeypatch):
+    from app.analytics import receiving_floor_model as m
+    _seed_floor(session)
+    monkeypatch.setattr(m, "backtest", lambda examples: _window(0.95, 250))
+    monkeypatch.setattr(m, "_live_cutoff", lambda labelled, season: None)
+    body = client.get("/api/modeling/receiving-floor", params={"season": 2024}).json()
+    assert body["safe"] is False and body["cutoff_source"] == "default"
+    assert body["cutoff_used"] == m.CUTOFF_LADDER[0]
+
+
+def test_cutoff_used_reports_tuned_value(client, session, monkeypatch):
+    from app.analytics import receiving_floor_model as m
+    _seed_floor(session)
+    monkeypatch.setattr(m, "_live_cutoff", lambda labelled, season: 0.95)
+    body = client.get("/api/modeling/receiving-floor", params={"season": 2024}).json()
+    assert body["cutoff"] == 0.95 and body["cutoff_used"] == 0.95
 
 
 def test_safe_label_false_when_no_windows(client, session, monkeypatch):

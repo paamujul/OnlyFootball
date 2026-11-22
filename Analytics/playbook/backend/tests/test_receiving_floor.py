@@ -255,6 +255,16 @@ def test_build_upcoming_returns_no_outcomes_and_empty_when_none_scheduled(sessio
     assert build_upcoming(session, 2024) == []
 
 
+def test_postponed_earlier_scheduled_game_does_not_pin_upcoming(session):
+    target = _seed(session, target_status="scheduled")
+    # Week 3 game stuck as 'scheduled' while week 4 is final: it must be ignored.
+    _game(session, 2024, 4, "XXX", "YYY", status="final")
+    stuck = _game(session, 2024, 3, "XXX", "YYY", status="scheduled")
+    session.commit()
+    assert stuck != target
+    assert [e.game_id for e in build_upcoming(session, 2024)] == [target]
+
+
 def test_one_sided_zone_scores_zero(session):
     # AAA throws middle-deep every week; BBB's defense never faced a middle-deep throw.
     _seed(session, w1_zone=("middle", "deep"))

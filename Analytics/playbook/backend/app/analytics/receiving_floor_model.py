@@ -265,14 +265,14 @@ def _live_cutoff(labelled: Sequence[Example], season: int) -> float | None:
 
 
 def _empty_report(season: int, phase: str) -> dict:
-    return {"season": season, "phase": phase, "cutoff": None, "cutoff_source": "default",
-            "safe": False, "verified_season": None, "verified_hit_rate": None,
+    return {"season": season, "phase": phase, "cutoff": None, "cutoff_used": CUTOFF_LADDER[0],
+            "cutoff_source": "default", "safe": False, "verified_season": None, "verified_hit_rate": None,
             "verified_floor_games": None, "games": [], "note": ACTIVE_NOTE}
 
 
 def _build_report(session: Session, season: int, bounds: tuple[int, int]) -> dict:
     out = _empty_report(season, "reg")
-    phase = "reg"
+    window_ok = False
     examples = _examples_for(session, season, bounds)
     windows = backtest(examples)["windows"]
     if windows:
@@ -281,8 +281,9 @@ def _build_report(session: Session, season: int, bounds: tuple[int, int]) -> dic
         out["verified_season"] = last["test_season"]
         out["verified_hit_rate"] = rate
         out["verified_floor_games"] = last["floor_games"]
-        out["safe"] = (rate is not None and rate >= TARGET_HIT_RATE
-                       and last["floor_games"] >= MIN_FLOOR_GAMES)
+        window_ok = (bool(last["tuned"]) and rate is not None
+                     and rate >= TARGET_HIT_RATE
+                     and last["floor_games"] >= MIN_FLOOR_GAMES)
 
     upcoming = build_upcoming(session, season)
     if not upcoming:
@@ -296,6 +297,9 @@ def _build_report(session: Session, season: int, bounds: tuple[int, int]) -> dic
     out["cutoff"] = cutoff
     out["cutoff_source"] = "tuned" if cutoff is not None else "default"
     used = cutoff if cutoff is not None else CUTOFF_LADDER[0]
+    out["cutoff_used"] = used
+    # "Safe" needs the verified window to have tuned AND today's floors to use a tuned cutoff.
+    out["safe"] = window_ok and out["cutoff_source"] == "tuned"
 
     game_ids = {e.game_id for e in upcoming}
     rows = {g.id: g for g in session.scalars(select(Game).where(Game.id.in_(game_ids)))}

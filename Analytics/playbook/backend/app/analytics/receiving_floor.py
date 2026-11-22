@@ -14,7 +14,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, load_only
 
 from app.analytics.heatmap import PASS_ZONES, _aggregate_pass_zones, calculate_favorability
@@ -359,10 +359,14 @@ def build_examples(session: Session, seasons: Sequence[int]) -> list[Example]:
 
 def build_upcoming(session: Session, season: int) -> list[Example]:
     """Qualifying receivers in the earliest week that still has scheduled games."""
-    next_week = session.scalar(
-        select(Game.week).where(Game.season == season, Game.phase == "reg",
-                                Game.status == "scheduled").order_by(Game.week).limit(1)
-    )
+    latest_final = session.scalar(
+        select(func.max(Game.week)).where(Game.season == season, Game.phase == "reg",
+                                          Game.status == "final"))
+    cond = [Game.season == season, Game.phase == "reg", Game.status == "scheduled"]
+    if latest_final is not None:
+        # A game stuck as scheduled in an earlier week (postponed) must not pin the tab.
+        cond.append(Game.week > latest_final)
+    next_week = session.scalar(select(Game.week).where(*cond).order_by(Game.week).limit(1))
     if next_week is None:
         return []
     idx = _Index(session, season - 1, season)
