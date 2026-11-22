@@ -1,0 +1,223 @@
+"""Leakage-free receiving examples (receiving-floor dataset)."""
+import itertools
+import math
+
+from sqlalchemy import update
+
+from app.analytics.heatmap import PASS_ZONES, _aggregate_pass_zones, calculate_favorability
+from app.analytics.receiving_floor import Example, build_examples, build_upcoming
+from app.db.models import Game, Play, Player, PlayerGameStat, SnapCount
+
+W1 = "00-W1"
+NAME = "Wade Receiver"
+
+_play_ids = itertools.count(1)
+
+
+def _gid(season, week, away, home):
+    return f"{season}_{week:02d}_{away}_{home}"
+
+
+def _game(s, season, week, home, away, status="final"):
+    gid = _gid(season, week, away, home)
+    s.add(Game(id=gid, season=season, phase="reg", week=week,
+               home_team=home, away_team=away, status=status))
+    return gid
+
+
+def _stat(s, gid, pid, team, yds=40, rec=3):
+    s.add(PlayerGameStat(game_id=gid, player_id=pid, team=team,
+                         targets=rec + 2, receptions=rec, rec_yds=yds))
+
+
+def _snap(s, gid, season, week, name, team, pct, position="WR"):
+    s.add(SnapCount(game_id=gid, player_name=name, team=team, season=season, week=week,
+                    position=position, offense_snaps=max(1, int(60 * pct)), offense_pct=pct))
+
+
+def _pass(s, gid, off, deff, loc, depth, receiver=None, epa=0.2, complete=True):
+    s.add(Play(game_id=gid, play_id=next(_play_ids), posteam=off, defteam=deff,
+               play_type="pass", pass_location=loc, pass_depth=depth, receiver_id=receiver,
+               complete_pass=complete, yards_gained=8.0 if complete else 0.0,
+               touchdown=False, interception=False, epa=epa, success=epa > 0))
+
+
+def _seed(s, *, season=2024, prior_pct=(1.0, 1.0, 1.0, 1.0), w1_weeks=(1, 2, 3, 4),
+          target_pct=0.5, target_yards=40, def_prior_weeks=(1, 2, 3, 4), position="WR",
+          rookie_year=None, w1_targeted=True, old_team_weeks=(), target_status="final",
+          add_player=True):
+    """AAA plays O1..O4 in weeks 1-4, then hosts BBB in week 5 (the target game).
+
+    W1 (WR on AAA) plays the weeks in ``w1_weeks`` at ``prior_pct``; weeks in
+    ``old_team_weeks`` he plays for ZZZ instead. BBB's defense plays in
+    ``def_prior_weeks``. Returns the target game id.
+    """
+    if add_player:
+        s.add(Player(id=W1, name=NAME, position=position, team="AAA", rookie_year=rookie_year))
+        s.add(Player(id="00-OTHER", name="Other Guy", position="WR", team="AAA"))
+    for i, week in enumerate((1, 2, 3, 4)):
+        gid = _game(s, season, week, "AAA", f"O{week}")
+        _pass(s, gid, "AAA", f"O{week}", "left", "short",
+              receiver=W1 if w1_targeted else "00-OTHER", epa=0.5)
+        _pass(s, gid, "AAA", f"O{week}", "middle", "deep", receiver="00-OTHER", epa=-0.2,
+              complete=False)
+        if week in w1_weeks:
+            pct = prior_pct[i]
+            if week in old_team_weeks:
+                zgid = _game(s, season, week, "ZZZ", f"Q{week}")
+                _stat(s, zgid, W1, "ZZZ")
+                _snap(s, zgid, season, week, NAME, "ZZZ", pct)
+                _pass(s, zgid, "ZZZ", f"Q{week}", "right", "deep", receiver=W1, epa=0.9)
+            else:
+                _stat(s, gid, W1, "AAA")
+                _snap(s, gid, season, week, NAME, "AAA", pct)
+    for week in def_prior_weeks:
+        gid = _game(s, season, week, f"D{week}", "BBB")
+        _pass(s, gid, f"D{week}", "BBB", "left", "short", epa=0.3)
+        _pass(s, gid, f"D{week}", "BBB", "right", "deep", epa=0.8)
+    target = _game(s, season, 5, "AAA", "BBB", status=target_status)
+    if target_status == "final":
+        _stat(s, target, W1, "AAA", yds=target_yards, rec=5)
+        _snap(s, target, season, 5, NAME, "AAA", target_pct)
+        _pass(s, target, "AAA", "BBB", "middle", "short", receiver=W1, epa=1.5)
+    s.commit()
+    return target
+
+
+def _zone_scores(s, season, team, opp, weeks=(1, 2, 3, 4)):
+    plays = s.query(Play).join(Game, Game.id == Play.game_id).filter(
+        Game.season == season, Game.week.in_(weeks)).all()
+    off = _aggregate_pass_zones([p for p in plays if p.posteam == team], is_defense=False)
+    dfn = _aggregate_pass_zones([p for p in plays if p.defteam == opp], is_defense=True)
+    scores = []
+    for oz, dz in zip(off, dfn):
+        scores.append(calculate_favorability(oz["epa_avg"], oz["success_rate"], dz["epa_avg"],
+                                             dz["success_rate"], oz["attempts"],
+                                             dz["attempts"])["score"])
+    return scores
+
+
+def test_qualification_uses_only_previous_games(session):
+    target = _seed(session, prior_pct=(1.0, 1.0, 1.0, 1.0), target_pct=0.5)
+    examples = build_examples(session, [2024])
+    assert [(e.game_id, e.player_id) for e in examples] == [(target, W1)]
+    ex = examples[0]
+    assert isinstance(ex, Example)
+    assert (ex.team, ex.opponent, ex.season, ex.week) == ("AAA", "BBB", 2024, 5)
+    assert ex.recent_yards == (40, 40, 40, 40)
+    assert (ex.yards, ex.catches) == (40, 5)
+
+
+def test_qualification_prior_average_below_bar(session):
+    _seed(session, prior_pct=(0.8, 0.8, 0.8, 0.8), target_pct=1.0)
+    assert build_examples(session, [2024]) == []
+
+
+def test_needs_four_prior_games(session):
+    _seed(session, w1_weeks=(2, 3, 4), prior_pct=(1.0, 1.0, 1.0, 1.0))
+    assert build_examples(session, [2024]) == []
+
+
+def test_rookie_excluded_only_in_rookie_season(session):
+    _seed(session, season=2024, rookie_year=2024)
+    _seed(session, season=2025, add_player=False)
+    examples = build_examples(session, [2024, 2025])
+    assert [(e.season, e.week) for e in examples] == [(2025, 5)]
+    # Window spans the previous season: last five played games, oldest first.
+    assert len(examples[0].recent_yards) == 5
+
+
+def test_wr_te_only(session):
+    _seed(session, position="RB")
+    assert build_examples(session, [2024]) == []
+
+
+def test_edge_ignores_later_games(session):
+    _seed(session)
+    later = _game(session, 2024, 6, "AAA", "BBB")
+    _pass(session, later, "AAA", "BBB", "left", "short", receiver=W1, epa=0.1)
+    session.commit()
+    before = {e.game_id: e.edge for e in build_examples(session, [2024])}
+
+    session.execute(update(Play).where(Play.game_id == later).values(epa=9.0, success=True))
+    _pass(session, later, "AAA", "BBB", "right", "deep", receiver=W1, epa=7.0)
+    session.commit()
+    after = {e.game_id: e.edge for e in build_examples(session, [2024])}
+    target = _gid(2024, 5, "BBB", "AAA")
+    assert after[target] == before[target]
+
+
+def test_edge_weights_by_receiver_zone_share(session):
+    _seed(session)
+    ex = build_examples(session, [2024])[0]
+    scores = _zone_scores(session, 2024, "AAA", "BBB")
+    left_short = [z[:2] for z in PASS_ZONES].index(("left", "short"))
+    assert math.isclose(ex.edge, scores[left_short])
+
+
+def test_defense_with_two_prior_games_is_withheld(session):
+    _seed(session, def_prior_weeks=(3, 4))
+    assert build_examples(session, [2024]) == []
+
+
+def test_defense_with_three_prior_games_is_kept(session):
+    _seed(session, def_prior_weeks=(2, 3, 4))
+    assert len(build_examples(session, [2024])) == 1
+
+
+def test_empty_zone_scores_zero(session):
+    _seed(session)
+    ex = build_examples(session, [2024])[0]
+    assert math.isfinite(ex.edge)
+    scores = _zone_scores(session, 2024, "AAA", "BBB")
+    # Zones nobody threw to on either side score exactly 0.
+    for (loc, depth, _), score in zip(PASS_ZONES, scores):
+        if (loc, depth) in {("middle", "short"), ("left", "deep"), ("right", "short")}:
+            assert score == 0.0
+
+
+def test_receiver_without_zone_targets_uses_uniform_weights(session):
+    _seed(session, w1_targeted=False)
+    ex = build_examples(session, [2024])[0]
+    scores = _zone_scores(session, 2024, "AAA", "BBB")
+    assert math.isclose(ex.edge, sum(scores) / 6)
+
+
+def test_ambiguous_name_skipped(session):
+    target = _seed(session)
+    session.add(Player(id="00-TWIN", name=NAME, position="WR", team="AAA"))
+    _stat(session, target, "00-TWIN", "AAA", yds=12, rec=1)
+    session.commit()
+    assert [e for e in build_examples(session, [2024]) if e.game_id == target] == []
+
+
+def test_traded_player_window_follows_player(session):
+    target = _seed(session, old_team_weeks=(1, 2))
+    examples = build_examples(session, [2024])
+    assert [(e.game_id, e.team, e.opponent) for e in examples] == [(target, "AAA", "BBB")]
+    assert examples[0].recent_yards == (40, 40, 40, 40)
+    # Target share includes his old-team targets (right deep) as well.
+    scores = _zone_scores(session, 2024, "AAA", "BBB")
+    zones = [z[:2] for z in PASS_ZONES]
+    expected = 0.5 * scores[zones.index(("left", "short"))] + 0.5 * scores[zones.index(("right", "deep"))]
+    assert math.isclose(examples[0].edge, expected)
+
+
+def test_huge_games_are_kept_raw(session):
+    _seed(session, target_yards=170)
+    assert build_examples(session, [2024])[0].yards == 170
+
+
+def test_build_upcoming_returns_no_outcomes_and_empty_when_none_scheduled(session):
+    target = _seed(session, target_status="scheduled")
+    upcoming = build_upcoming(session, 2024)
+    assert len(upcoming) == 1
+    ex = upcoming[0]
+    assert (ex.player_id, ex.game_id, ex.week, ex.team, ex.opponent) == (W1, target, 5, "AAA", "BBB")
+    assert ex.yards is None and ex.catches is None
+    assert ex.recent_yards == (40, 40, 40, 40)
+    assert build_upcoming(session, 2030) == []
+
+    session.execute(update(Game).where(Game.id == target).values(status="final"))
+    session.commit()
+    assert build_upcoming(session, 2024) == []
