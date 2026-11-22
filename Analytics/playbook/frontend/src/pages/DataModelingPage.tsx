@@ -6,7 +6,15 @@ import { useSeason } from '../state'
 const YARDS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 const CATCHES = [2, 3, 4, 5, 6, 7, 8]
 
-const pct = (p: number | null | undefined, d = 0) => (p == null ? '–' : `${(p * 100).toFixed(d)}%`)
+// a model probability is never certain: cap the display at >99% / <1%
+const pct = (p: number | null | undefined, d = 0) => {
+  if (p == null) return '–'
+  const v = p * 100
+  if (v > 99) return '>99%'
+  if (v < 1) return '<1%'
+  return `${v.toFixed(d)}%`
+}
+const rawPct = (p: number) => `${Math.round(p * 100)}%`
 
 function Cell({ p }: { p: number | undefined }) {
   // tint is decoration only; the percent text carries the value
@@ -46,7 +54,7 @@ function Calibration({ title, rows }: { title: string; rows: CalibrationBucket[]
           <tbody>
             {rows.map((b, i) => (
               <tr key={i}>
-                <th scope="row" style={{ textAlign: 'left', fontWeight: 400 }}>{pct(b.low)} to {pct(b.high)}</th>
+                <th scope="row" style={{ textAlign: 'left', fontWeight: 400 }}>{rawPct(b.low)} to {rawPct(b.high)}</th>
                 <td className="dm-p">{pct(b.predicted, 1)}</td>
                 <td className="dm-p">{pct(b.actual, 1)}</td>
                 <td className="dm-p">{b.n}</td>
@@ -59,41 +67,56 @@ function Calibration({ title, rows }: { title: string; rows: CalibrationBucket[]
   )
 }
 
-type Result = { key: string; report: ReceivingFloorReport; backtest: ReceivingFloorBacktest | null } | { key: string; error: string }
+type ReportRes = { key: string; report: ReceivingFloorReport } | { key: string; error: string }
+type BacktestRes = { key: string; backtest: ReceivingFloorBacktest } | { key: string; error: string }
 
 export default function DataModelingPage() {
   const { season, phase } = useSeason()
   const [mode, setMode] = useState<'yards' | 'catches'>('yards')
-  const [result, setResult] = useState<Result | null>(null)
+  const [reportRes, setReportRes] = useState<ReportRes | null>(null)
+  const [btRes, setBtRes] = useState<BacktestRes | null>(null)
   const key = `${season}|${phase}`
 
   useEffect(() => {
     let alive = true
-    Promise.all([
-      api.receivingFloor(season, phase),
-      api.receivingFloorBacktest(season).catch(() => null),
-    ])
-      .then(([report, backtest]) => { if (alive) setResult({ key, report, backtest }) })
-      .catch((e) => { if (alive) setResult({ key, error: String(e) }) })
+    api.receivingFloor(season, phase)
+      .then((report) => { if (alive) setReportRes({ key, report }) })
+      .catch((e) => { if (alive) setReportRes({ key, error: String(e) }) })
+    api.receivingFloorBacktest(season)
+      .then((backtest) => { if (alive) setBtRes({ key, backtest }) })
+      .catch((e) => { if (alive) setBtRes({ key, error: String(e) }) })
     return () => { alive = false }
   }, [season, phase, key])
 
-  const loading = !result || result.key !== key
+  const loading = !reportRes || reportRes.key !== key
+  const bt = btRes && btRes.key === key ? btRes : null
   const cols = mode === 'yards' ? YARDS : CATCHES
 
   let body = null
   if (loading) {
     body = <div className="loading">Loading...</div>
-  } else if ('error' in result) {
-    body = <div className="error-box">{result.error}</div>
+  } else if ('error' in reportRes) {
+    body = <div className="error-box">{reportRes.error}</div>
   } else {
-    const { report, backtest } = result
-    const facts = report.verified_season != null && report.verified_hit_rate != null
-      ? `in ${report.verified_season}, floors held ${pct(report.verified_hit_rate, 1)} of the time over ${report.verified_floor_games ?? 0} games.`
-      : null
-    const status = report.safe
-      ? `Safe floor verified: ${facts ?? 'backtest passed.'}`
-      : `Not verified: ${facts ?? 'no backtest available yet.'}`
+    const { report } = reportRes
+    const sea = report.verified_season
+    const rate = report.verified_hit_rate
+    const n = report.verified_floor_games
+    const haveFacts = sea != null && rate != null && n != null
+    const factsText = haveFacts ? `in ${sea}, floors held ${pct(rate, 1)} of the time over ${n} games.` : null
+    let status: string
+    if (report.safe) {
+      status = factsText ? `Safe floor verified: ${factsText}` : 'Safe (details unavailable).'
+    } else if (bt && 'error' in bt) {
+      status = 'Not verified: the backtest could not be loaded.'
+    } else if (factsText && rate != null && n != null) {
+      const why: string[] = []
+      if (rate < 0.9) why.push('the hit rate fell short of 90%')
+      if (n < 30) why.push(`only ${n} games`)
+      status = `Not verified: ${factsText} A floor counts as verified only if it held at least 90% of the time over at least 30 games.${why.length ? ` Here ${why.join(' and ')}.` : ''}`
+    } else {
+      status = 'Not verified: no backtest available yet.'
+    }
     body = (
       <>
         <p className="verdict">
@@ -138,10 +161,14 @@ export default function DataModelingPage() {
 
         <section className="dm-bt">
           <h2 className="dm-game" style={{ marginTop: 0 }}>How it tested</h2>
-          {!backtest || backtest.windows.length === 0 ? (
+          {!bt ? (
+            <p className="loading">Loading...</p>
+          ) : 'error' in bt ? (
+            <p className="note">Backtest could not be loaded.</p>
+          ) : bt.backtest.windows.length === 0 ? (
             <p className="note">No backtest available yet.</p>
           ) : (
-            backtest.windows.map((w) => (
+            bt.backtest.windows.map((w) => (
               <div key={w.test_season}>
                 <p>
                   Tested on {w.test_season}: {w.games} games, {w.floor_games} got a floor, floors held {pct(w.floor_hit_rate, 1)}{' '}
