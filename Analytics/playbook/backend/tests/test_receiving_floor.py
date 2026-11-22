@@ -2,7 +2,7 @@
 import itertools
 import math
 
-from sqlalchemy import update
+from sqlalchemy import delete, update
 
 from app.analytics.heatmap import PASS_ZONES, _aggregate_pass_zones, calculate_favorability
 from app.analytics.receiving_floor import Example, build_examples, build_upcoming
@@ -313,3 +313,63 @@ def test_build_upcoming_requires_playing_in_teams_latest_game(session):
     _game(session, 2024, 5, "ZZZ", "YYY", status="scheduled")
     session.commit()
     assert [e.player_id for e in build_upcoming(session, 2024)] == [W1]
+
+
+ESPN_W1 = "espn:111"
+
+
+def _espn_twin(s):
+    s.add(Player(id=ESPN_W1, name=NAME, team="AAA"))  # ESPN ingest: no position
+
+
+def test_espn_only_latest_game_resolves_to_gsis_player(session):
+    target = _seed(session, target_status="scheduled")
+    _espn_twin(session)
+    week4 = _gid(2024, 4, "O4", "AAA")
+    session.execute(delete(PlayerGameStat).where(PlayerGameStat.game_id == week4,
+                                                 PlayerGameStat.player_id == W1))
+    _stat(session, week4, ESPN_W1, "AAA", yds=44)
+    session.commit()
+    upcoming = build_upcoming(session, 2024)
+    assert [(e.player_id, e.recent_yards) for e in upcoming] == [(W1, (11, 22, 33, 44))]
+
+    session.execute(update(Game).where(Game.id == target).values(status="final"))
+    _stat(session, target, ESPN_W1, "AAA", yds=77, rec=7)
+    _snap(session, target, 2024, 5, NAME, "AAA", 1.0)
+    session.commit()
+    examples = build_examples(session, [2024])
+    assert [(e.player_id, e.name, e.yards, e.catches) for e in examples] == [(W1, NAME, 77, 7)]
+
+
+def test_espn_and_gsis_duplicate_rows_are_one_game(session):
+    target = _seed(session)
+    _espn_twin(session)
+    _stat(session, _gid(2024, 2, "O2", "AAA"), ESPN_W1, "AAA", yds=999)
+    _stat(session, target, ESPN_W1, "AAA", yds=999)
+    session.commit()
+    examples = build_examples(session, [2024])
+    assert [(e.player_id, e.yards) for e in examples] == [(W1, 40)]
+    assert examples[0].recent_yards == (11, 22, 33, 44)
+
+
+def test_unresolvable_espn_id_is_ignored(session):
+    target = _seed(session)
+    session.add(Player(id="espn:999", name="Nobody Known", team="QQQ"))
+    _stat(session, target, "espn:999", "AAA", yds=12)
+    _pass(session, target, "AAA", "BBB", "left", "short", receiver="espn:888")
+    session.commit()
+    assert [e.player_id for e in build_examples(session, [2024])] == [W1]
+
+
+def test_espn_receiver_id_targets_count_for_canonical_player(session):
+    _seed(session, w1_targeted=False)
+    _espn_twin(session)
+    for week in (1, 2, 3, 4):
+        _pass(session, _gid(2024, week, f"O{week}", "AAA"), "AAA", f"O{week}", "right", "deep",
+              receiver=ESPN_W1, epa=0.6)
+    session.commit()
+    ex = build_examples(session, [2024])[0]
+    scores = _zone_scores(session, 2024, "AAA", "BBB")
+    right_deep = [z[:2] for z in PASS_ZONES].index(("right", "deep"))
+    assert scores[right_deep] != 0.0
+    assert math.isclose(ex.edge, scores[right_deep])

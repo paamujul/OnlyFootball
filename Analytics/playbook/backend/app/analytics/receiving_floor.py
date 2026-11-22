@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, load_only
 
 from app.analytics.heatmap import PASS_ZONES, _aggregate_pass_zones, calculate_favorability
-from app.analytics.usage import _norm_name
+from app.analytics.usage import _espn_to_gsis, _norm_name
 from app.db.models import Game, Play, Player, PlayerGameStat, SnapCount
 
 RECEIVER_POSITIONS = ("WR", "TE")
@@ -97,11 +97,51 @@ class _Index:
             .join(Game, Game.id == PlayerGameStat.game_id)
             .where(Game.season >= first_season, Game.season <= last_season,
                    Game.phase == "reg", Game.status == "final")
+        ).all()
+
+        # Pass plays, only the columns _aggregate_pass_zones reads.
+        self.plays_by_game: dict[str, list[Play]] = defaultdict(list)
+        plays = session.scalars(
+            select(Play)
+            .options(load_only(Play.game_id, Play.play_id, Play.posteam, Play.defteam,
+                               Play.play_type, Play.pass_location, Play.pass_depth,
+                               Play.receiver_id, Play.complete_pass, Play.yards_gained,
+                               Play.touchdown, Play.interception, Play.epa, Play.success,
+                               raiseload=True))
+            .join(Game, Game.id == Play.game_id)
+            .where(Game.season >= first_season, Game.season <= last_season,
+                   Game.phase == "reg", Game.status == "final", Play.play_type == "pass")
         )
-        for game_id, pid, team, yds, rec, player in rows:
+        for p in plays:
+            self.plays_by_game[p.game_id].append(p)
+
+        # ESPN-ingested players (espn:XXXX) are the same people as their gsis rows:
+        # fold them onto the gsis id. Ids that do not resolve stay as they are.
+        espn_ids = {row[1] for row in rows if row[1].startswith("espn:")}
+        espn_ids.update(p.receiver_id for plist in self.plays_by_game.values() for p in plist
+                        if p.receiver_id and p.receiver_id.startswith("espn:"))
+        self.canon: dict[str, str] = _espn_to_gsis(session, espn_ids) if espn_ids else {}
+        player_rows: dict[str, Player] = {row[5].id: row[5] for row in rows}
+        missing = set(self.canon.values()) - set(player_rows)
+        if missing:
+            player_rows.update(
+                (pl.id, pl) for pl in session.scalars(select(Player).where(Player.id.in_(missing))))
+
+        from_alias: set[tuple[str, str]] = set()
+        for game_id, raw_pid, team, yds, rec, _ in rows:
+            pid = self.canon.get(raw_pid, raw_pid)
+            skey = (game_id, pid)
+            if skey in self.stats:
+                if pid != raw_pid or skey not in from_alias:
+                    continue  # keep the gsis row; never sum an espn: duplicate into it
+            elif pid != raw_pid:
+                from_alias.add(skey)
+            if pid == raw_pid:
+                from_alias.discard(skey)
+            player = player_rows[pid]
             key = _norm_name(player.name)
             self.players[pid] = player
-            self.stats[(game_id, pid)] = _StatRow(game_id, pid, team, int(yds or 0), int(rec or 0))
+            self.stats[skey] = _StatRow(game_id, pid, team, int(yds or 0), int(rec or 0))
             by_name[(game_id, team, key)].add(pid)
             by_season_name[(self.games[game_id].season, team, key)].add(pid)
 
@@ -164,28 +204,13 @@ class _Index:
         self.played = dict(played)
         self._played_orders = {pid: [p.order for p in lst] for pid, lst in self.played.items()}
 
-        # Pass plays, only the columns _aggregate_pass_zones reads.
-        self.plays_by_game: dict[str, list[Play]] = defaultdict(list)
-        plays = session.scalars(
-            select(Play)
-            .options(load_only(Play.game_id, Play.play_id, Play.posteam, Play.defteam,
-                               Play.play_type, Play.pass_location, Play.pass_depth,
-                               Play.receiver_id, Play.complete_pass, Play.yards_gained,
-                               Play.touchdown, Play.interception, Play.epa, Play.success,
-                               raiseload=True))
-            .join(Game, Game.id == Play.game_id)
-            .where(Game.season >= first_season, Game.season <= last_season,
-                   Game.phase == "reg", Game.status == "final", Play.play_type == "pass")
-        )
-        for p in plays:
-            self.plays_by_game[p.game_id].append(p)
-
-        # (game_id, receiver_id) -> located targets per zone
+        # (game_id, canonical receiver id) -> located targets per zone; each play once.
         self.zone_targets: dict[tuple[str, str], Counter] = defaultdict(Counter)
         for gid, plist in self.plays_by_game.items():
             for p in plist:
                 if p.receiver_id and (p.pass_location, p.pass_depth) in _ZONE_KEYS_SET:
-                    self.zone_targets[(gid, p.receiver_id)][(p.pass_location, p.pass_depth)] += 1
+                    rid = self.canon.get(p.receiver_id, p.receiver_id)
+                    self.zone_targets[(gid, rid)][(p.pass_location, p.pass_depth)] += 1
 
         self._zone_cache: dict[tuple[int, int, str, str], list[float] | None] = {}
 
