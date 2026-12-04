@@ -76,6 +76,16 @@ def get_recent_games(session: Session, team: str, season: int, phase: str, n: in
 def team_field_heatmap(session: Session, team: str, season: int, phase: str, last_n_games: int = 4,
                        red_zone: bool = False) -> dict[str, Any]:
     """Build field heatmap data for a single team's offense and defense."""
+    return _team_core(session, team, season, phase, last_n_games, red_zone)[0]
+
+
+def _team_core(session: Session, team: str, season: int, phase: str, last_n_games: int,
+               red_zone: bool) -> tuple[dict[str, Any], list[Game], list[Play], list[Play]]:
+    """Heatmap payload plus the games and (already red-zone-filtered) plays behind it.
+
+    The matchup edge trend re-aggregates these plays per game prefix, so it needs them
+    without a second query.
+    """
     team_obj = session.get(Team, team)
     recent = get_recent_games(session, team, season, phase, last_n_games)
     game_ids = [g.id for g in recent]
@@ -96,7 +106,7 @@ def team_field_heatmap(session: Session, team: str, season: int, phase: str, las
         })
 
     if not game_ids:
-        return {
+        empty = {
             "team": {"abbr": team, "name": team_obj.name if team_obj else team,
                      "color": team_obj.color if team_obj else "#2a78d6",
                      "color2": team_obj.color2 if team_obj else "#eb6834",
@@ -105,6 +115,7 @@ def team_field_heatmap(session: Session, team: str, season: int, phase: str, las
             "offense": {"passing": {"zones": [], "plays": []}, "rushing": {"gaps": [], "plays": []}},
             "defense": {"passing": {"zones": [], "plays": []}, "rushing": {"gaps": [], "plays": []}},
         }
+        return empty, recent, [], []
 
     # Red zone = inside the opponent 20 (yardline_100 known and <= 20)
     zone_filter = [Play.yardline_100.is_not(None), Play.yardline_100 <= 20] if red_zone else []
@@ -153,7 +164,7 @@ def team_field_heatmap(session: Session, team: str, season: int, phase: str, las
     def_run_gaps = _aggregate_run_gaps(def_plays, is_defense=True, player_names=player_names)
     def_run_vectors = _build_run_vectors(def_plays, player_names)
 
-    return {
+    payload = {
         "team": {
             "abbr": team,
             "name": team_obj.name if team_obj else team,
@@ -171,10 +182,12 @@ def team_field_heatmap(session: Session, team: str, season: int, phase: str, las
             "rushing": {"gaps": def_run_gaps, "plays": def_run_vectors},
         },
     }
+    return payload, recent, list(off_plays), list(def_plays)
 
 
 def _aggregate_pass_zones(plays: list[Play], is_defense: bool,
-                           player_names: dict[str, str] | None = None) -> list[dict[str, Any]]:
+                           player_names: dict[str, str] | None = None,
+                           with_leaders: bool = True) -> list[dict[str, Any]]:
     grouped: dict[tuple[str, str], list[Play]] = {
         (loc, depth): [] for loc, depth, _ in PASS_ZONES
     }
@@ -202,7 +215,7 @@ def _aggregate_pass_zones(plays: list[Play], is_defense: bool,
         comp_pct = round(cmps / att, 3) if att > 0 else 0.0
 
         # Per-receiver breakdown for this zone
-        top_receivers = _zone_receiver_leaders(plist, player_names or {})
+        top_receivers = _zone_receiver_leaders(plist, player_names or {}) if with_leaders else []
 
         results.append({
             "location": loc,
@@ -359,7 +372,8 @@ def _gap_rusher_leaders(plays: list[Play], player_names: dict[str, str],
 
 
 def _aggregate_run_gaps(plays: list[Play], is_defense: bool,
-                        player_names: dict[str, str] | None = None) -> list[dict[str, Any]]:
+                        player_names: dict[str, str] | None = None,
+                        with_leaders: bool = True) -> list[dict[str, Any]]:
     grouped: dict[str, list[Play]] = {gap_key: [] for gap_key, _, _, _ in RUN_GAPS}
     for p in plays:
         if p.play_type == "run":
@@ -397,7 +411,7 @@ def _aggregate_run_gaps(plays: list[Play], is_defense: bool,
             "tfls": tfls,
             "epa_avg": avg_epa,
             "success_rate": succ_rate,
-            "top_rushers": _gap_rusher_leaders(plist, player_names or {}),
+            "top_rushers": _gap_rusher_leaders(plist, player_names or {}) if with_leaders else [],
         })
     return results
 
@@ -507,8 +521,8 @@ def matchup_heatmap(
     1. Team A Offense vs Team B Defense
     2. Team B Offense vs Team A Defense
     """
-    data_a = team_field_heatmap(session, team_a, season, phase, last_n_games, red_zone=red_zone)
-    data_b = team_field_heatmap(session, team_b, season, phase, last_n_games, red_zone=red_zone)
+    data_a, games_a, off_plays_a, def_plays_a = _team_core(session, team_a, season, phase, last_n_games, red_zone)
+    data_b, games_b, off_plays_b, def_plays_b = _team_core(session, team_b, season, phase, last_n_games, red_zone)
 
     map_a_vs_b = _build_overlay_map(
         offense_team=data_a["team"],
@@ -517,6 +531,7 @@ def matchup_heatmap(
         def_data=data_b["defense"],
         off_samples=data_a["sample_games"],
         def_samples=data_b["sample_games"],
+        edge_trend=_edge_trend(team_a, games_a, off_plays_a, team_b, games_b, def_plays_b),
     )
 
     map_b_vs_a = _build_overlay_map(
@@ -526,6 +541,7 @@ def matchup_heatmap(
         def_data=data_a["defense"],
         off_samples=data_b["sample_games"],
         def_samples=data_a["sample_games"],
+        edge_trend=_edge_trend(team_b, games_b, off_plays_b, team_a, games_a, def_plays_a),
     )
 
     return {
@@ -546,6 +562,7 @@ def _build_overlay_map(
     def_data: dict[str, Any],
     off_samples: list[dict],
     def_samples: list[dict],
+    edge_trend: dict[str, Any],
 ) -> dict[str, Any]:
     # Pass zone overlays
     off_zones_by_key = {
@@ -632,7 +649,80 @@ def _build_overlay_map(
         "passing_plays": off_data["passing"]["plays"],
         "rushing_gaps": rushing_overlay,
         "rushing_plays": off_data["rushing"]["plays"],
+        "edge_trend": edge_trend,
     }
+
+
+def _edge_trend(
+    off_team: str,
+    off_games: list[Game],
+    off_plays: list[Play],
+    def_team: str,
+    def_games: list[Game],
+    def_plays: list[Play],
+) -> dict[str, Any]:
+    """Running edge per pass zone / run gap: step k scores the first k games of each window.
+
+    Games arrive chronologically (get_recent_games). The two windows can differ in length
+    when one team has played fewer games, so the shorter side stops growing at its last game.
+    The final step uses the same aggregation as the map, so it equals advantage.score.
+    """
+    n = max(len(off_games), len(def_games))
+
+    def game_meta(games: list[Game], team: str, idx: int) -> dict[str, Any] | None:
+        if idx >= len(games):
+            return None
+        g = games[idx]
+        is_home = g.home_team == team
+        return {"week": g.week, "opponent": g.away_team if is_home else g.home_team, "is_home": is_home}
+
+    def plays_through(plays: list[Play], games: list[Game], k: int) -> list[Play]:
+        ids = {g.id for g in games[:k]}
+        return [p for p in plays if p.game_id in ids]
+
+    steps = []
+    pass_scores: dict[tuple[str, str], list[float | None]] = {(loc, d): [] for loc, d, _ in PASS_ZONES}
+    run_scores: dict[str, list[float | None]] = {gk: [] for gk, _, _, _ in RUN_GAPS}
+
+    for k in range(1, n + 1):
+        steps.append({
+            "index": k,
+            "offense_game": game_meta(off_games, off_team, k - 1),
+            "defense_game": game_meta(def_games, def_team, k - 1),
+        })
+        op = plays_through(off_plays, off_games, k)
+        dp = plays_through(def_plays, def_games, k)
+        off_pass = {(z["location"], z["depth_band"]): z
+                    for z in _aggregate_pass_zones(op, False, with_leaders=False)}
+        def_pass = {(z["location"], z["depth_band"]): z
+                    for z in _aggregate_pass_zones(dp, True, with_leaders=False)}
+        off_run = {g["gap_key"]: g for g in _aggregate_run_gaps(op, False, with_leaders=False)}
+        def_run = {g["gap_key"]: g for g in _aggregate_run_gaps(dp, True, with_leaders=False)}
+
+        for key, series in pass_scores.items():
+            o, d = off_pass[key], def_pass[key]
+            series.append(_trend_score(o["epa_avg"], o["success_rate"], d["epa_avg"], d["success_rate"],
+                                       o["attempts"], d["attempts"]))
+        for key, series in run_scores.items():
+            o, d = off_run[key], def_run[key]
+            series.append(_trend_score(o["epa_avg"], o["success_rate"], d["epa_avg"], d["success_rate"],
+                                       o["carries"], d["carries"]))
+
+    return {
+        "steps": steps,
+        "passing": [{"key": f"{loc}-{depth}", "label": label, "scores": pass_scores[(loc, depth)]}
+                    for loc, depth, label in PASS_ZONES],
+        "rushing": [{"key": gk, "label": label, "scores": run_scores[gk]}
+                    for gk, _, _, label in RUN_GAPS],
+    }
+
+
+def _trend_score(off_epa: float, off_succ: float, def_epa: float, def_succ: float,
+                 off_vol: int, def_vol: int) -> float | None:
+    # calculate_favorability reports 0.0 for "no sample"; a trend line must show a gap instead
+    if off_vol == 0 and def_vol == 0:
+        return None
+    return calculate_favorability(off_epa, off_succ, def_epa, def_succ, off_vol, def_vol)["score"]
 
 
 def upcoming_matchups(session: Session, season: int, phase: str) -> dict[str, Any]:

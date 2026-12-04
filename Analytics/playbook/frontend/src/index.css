@@ -17,6 +17,9 @@
   --series-2: #eb6834;
   --series-3: #1baf7a;
   --series-4: #eda100;
+  /* edge-trend lines: dark so they read as lines over their pale fills */
+  --trend-1: #1f4e8c; --trend-2: #0f6b4a; --trend-3: #7a5a00; --trend-4: #5b3a8c;
+  --trend-5: #8a3b12; --trend-6: #2f3a40; --trend-7: #8c1d40;
   --good: #006300;
   --bad: #d03b3b;
   --radius: 8px;
@@ -42,6 +45,9 @@
     --series-2: #d95926;
     --series-3: #199e70;
     --series-4: #c98500;
+    /* same hues lifted: the light-theme darks vanish on a near-black surface */
+    --trend-1: #6aa2e8; --trend-2: #3fbf8c; --trend-3: #d9b23a; --trend-4: #a98be0;
+    --trend-5: #e08552; --trend-6: #b4c0c6; --trend-7: #e0708f;
     --good: #0ca30c;
     --bad: #e66767;
   }

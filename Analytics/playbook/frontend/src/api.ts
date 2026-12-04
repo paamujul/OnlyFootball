@@ -558,6 +558,32 @@ export interface MatchupOverlayGap {
   advantage: HeatmapAdvantage;
 }
 
+export interface EdgeTrendGame {
+  week: number;
+  opponent: string;
+  is_home: boolean;
+}
+
+export interface EdgeTrendStep {
+  index: number;
+  offense_game: EdgeTrendGame | null;
+  defense_game: EdgeTrendGame | null;
+}
+
+export interface EdgeTrendSeries {
+  // Same key the field uses: `${location}-${depth_band}` for zones, gap_key for gaps
+  key: string;
+  label: string;
+  // Running edge after each game; null where neither side has a sample yet
+  scores: (number | null)[];
+}
+
+export interface EdgeTrend {
+  steps: EdgeTrendStep[];
+  passing: EdgeTrendSeries[];
+  rushing: EdgeTrendSeries[];
+}
+
 export interface MatchupOverlayMap {
   title: string;
   offense_team: { abbr: string; name: string; color: string; color2: string; logo: string | null };
@@ -568,6 +594,7 @@ export interface MatchupOverlayMap {
   passing_plays: HeatmapPassVector[];
   rushing_gaps: MatchupOverlayGap[];
   rushing_plays: HeatmapRunVector[];
+  edge_trend: EdgeTrend;
 }
 
 export interface MatchupHeatmap {

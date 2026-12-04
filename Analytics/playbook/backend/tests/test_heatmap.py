@@ -150,6 +150,49 @@ def test_matchup_heatmap(test_db):
         assert "score" in z["advantage"]
 
 
+def _assert_trend_matches_map(m):
+    trend = m["edge_trend"]
+    n = max(len(m["offense_sample_games"]), len(m["defense_sample_games"]))
+    assert len(trend["steps"]) == n
+    assert [s["index"] for s in trend["steps"]] == list(range(1, n + 1))
+    assert len(trend["passing"]) == 6 and len(trend["rushing"]) == 7
+    for series in trend["passing"] + trend["rushing"]:
+        assert len(series["scores"]) == n
+    pass_by_key = {f"{z['location']}-{z['depth_band']}": z for z in m["passing_zones"]}
+    gap_by_key = {g["gap_key"]: g for g in m["rushing_gaps"]}
+    for series in trend["passing"]:
+        last = series["scores"][-1]
+        if last is not None:
+            assert last == pass_by_key[series["key"]]["advantage"]["score"]
+    for series in trend["rushing"]:
+        last = series["scores"][-1]
+        if last is not None:
+            assert last == gap_by_key[series["key"]]["advantage"]["score"]
+
+
+def test_matchup_heatmap_edge_trend(test_db):
+    # Zone with no plays in game 1 (MIA wk 1) but a play in game 2 (MIA wk 2)
+    test_db.add(Play(game_id="2026_02_BUF_MIA", play_id=50, posteam="MIA", defteam="BUF",
+                     play_type="pass", pass_location="middle", pass_depth="deep",
+                     air_yards=30.0, yards_gained=30.0, complete_pass=True, touchdown=False,
+                     epa=1.2, success=True))
+    test_db.commit()
+    data = matchup_heatmap(test_db, "MIA", "DET", 2026, "reg", last_n_games=4)
+    m = data["map_a_vs_b"]
+    _assert_trend_matches_map(m)
+    _assert_trend_matches_map(data["map_b_vs_a"])
+
+    trend = m["edge_trend"]
+    assert len(trend["steps"]) == 2
+    assert trend["steps"][0]["offense_game"] == {"week": 1, "opponent": "DET", "is_home": False}
+    # DET has played one game only, so its side has no second game
+    assert trend["steps"][1]["defense_game"] is None
+    mid_deep = next(s for s in trend["passing"] if s["key"] == "middle-deep")
+    assert mid_deep["scores"][0] is None
+    assert mid_deep["scores"][1] is not None
+    assert {s["key"] for s in trend["rushing"]} >= {"left tackle", "middle"}
+
+
 def test_upcoming_matchups(test_db):
     res = upcoming_matchups(test_db, 2026, "reg")
     assert res["active_week"] == 9
@@ -205,3 +248,14 @@ def test_matchup_heatmap_red_zone(test_db):
     mid = next(z for z in data["map_a_vs_b"]["passing_zones"]
                if z["location"] == "middle" and z["depth_band"] == "short")
     assert mid["offense"]["attempts"] == 2
+
+
+def test_matchup_heatmap_edge_trend_red_zone(test_db):
+    _add_yardline_plays(test_db)
+    data = matchup_heatmap(test_db, "MIA", "DET", 2026, "reg", last_n_games=4, red_zone=True)
+    m = data["map_a_vs_b"]
+    _assert_trend_matches_map(m)
+    # Only the two red-zone passes count: the fixture's NULL-yardline plays must not leak in
+    mid = next(s for s in m["edge_trend"]["passing"] if s["key"] == "middle-short")
+    assert mid["scores"][-1] is not None
+    assert all(v is None for s in m["edge_trend"]["rushing"] for v in s["scores"])

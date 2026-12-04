@@ -8,6 +8,7 @@ import type {
   MatchupOverlayZone,
   TeamHeatmap,
 } from '../api';
+import { EdgeTrendChart } from './EdgeTrendChart';
 
 const W = 560;
 const H = 460;
@@ -591,6 +592,26 @@ export function MatchupFieldHeatmap({
           </div>
           {data.offense_team.abbr} has {playCount} red-zone {playCount === 1 ? 'play' : 'plays'} in this sample (need at least {RZ_MIN_PLAYS}).
         </div>
+      )}
+
+      {/* Running edge per zone/gap; the field below stays the source of selection */}
+      {!showEmptyState && (view === 'pass' || view === 'run') && (
+        <EdgeTrendChart
+          trend={data.edge_trend}
+          kind={view}
+          highlightKey={view === 'pass' ? effectiveFocusZone : effectiveFocusGap}
+          onHighlightKey={(key) => {
+            if (view === 'pass') {
+              setLocalHoveredZone(key);
+              onHoverZoneKey?.(key);
+            } else {
+              setLocalHoveredGap(key);
+              onHoverGapKey?.(key);
+            }
+          }}
+          offenseAbbr={data.offense_team.abbr}
+          defenseAbbr={data.defense_team.abbr}
+        />
       )}
 
       {/* SVG Football Field with Interactive Tooltip */}
