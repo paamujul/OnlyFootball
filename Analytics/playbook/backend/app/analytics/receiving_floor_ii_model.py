@@ -1,8 +1,8 @@
 """Receiving-floor II: weekly walk-forward split over one season's examples.
 
-Model, features, capping, top-coding and cutoff ladder are the first tab's.
+Model, features, capping and top-coding are the first tab's.
 Only the split differs: the latest completed weeks (before the upcoming week) are the test window, the
-weeks before them tune the cutoff, and every earlier week trains the model.
+weeks before them are the (unused) tune split, and every earlier week trains the model.
 """
 from __future__ import annotations
 
@@ -15,15 +15,11 @@ from app.analytics.receiving_floor import Example, _next_week
 from app.analytics.receiving_floor_ii import SEASON, build_examples_ii, build_upcoming_ii
 from app.analytics.receiving_floor_model import (
     ACTIVE_NOTE,
-    CUTOFF_LADDER,
-    MIN_FLOOR_GAMES,
-    TARGET_HIT_RATE,
     _floor_cache,
     edge_label,
     evaluate_window,
     fit_model,
     predict,
-    safe_floor,
 )
 from app.db.models import Game
 
@@ -58,10 +54,7 @@ def backtest_weeks(examples: Sequence[Example],
 # --- report ------------------------------------------------------------------
 
 def _empty_report() -> dict:
-    return {"season": SEASON, "cutoff": None, "cutoff_used": CUTOFF_LADDER[0],
-            "cutoff_source": "default", "safe": False, "verified_hit_rate": None,
-            "verified_floor_games": None, "backtest": None, "games": [],
-            "note": ACTIVE_NOTE}
+    return {"season": SEASON, "backtest": None, "games": [], "note": ACTIVE_NOTE}
 
 
 def _build_report(session: Session) -> dict:
@@ -76,22 +69,7 @@ def _build_report(session: Session) -> dict:
     except ValueError:
         return out
 
-    window = backtest_weeks(examples, before_week=_next_week(session, SEASON))
-    out["backtest"] = window
-    window_ok = False
-    if window is not None:
-        rate = window["floor_hit_rate"]
-        out["verified_hit_rate"] = rate
-        out["verified_floor_games"] = window["floor_games"]
-        window_ok = (bool(window["tuned"]) and rate is not None
-                     and rate >= TARGET_HIT_RATE
-                     and window["floor_games"] >= MIN_FLOOR_GAMES)
-    tuned = window["cutoff"] if window is not None and window["tuned"] else None
-    out["cutoff"] = tuned
-    out["cutoff_source"] = "tuned" if tuned is not None else "default"
-    used = tuned if tuned is not None else CUTOFF_LADDER[0]
-    out["cutoff_used"] = used
-    out["safe"] = window_ok and out["cutoff_source"] == "tuned"
+    out["backtest"] = backtest_weeks(examples, before_week=_next_week(session, SEASON))
 
     upcoming = build_upcoming_ii(session, SEASON)
     if not upcoming:
@@ -105,7 +83,6 @@ def _build_report(session: Session) -> dict:
             "player_id": e.player_id, "name": e.name, "team": e.team,
             "opponent": e.opponent, "slot": e.slot,
             "edge_bin": edge_label(model, e.edge),
-            "floor": safe_floor(pred.yard_probs, used),
             "yard_probs": {str(t): round(p, 4) for t, p in pred.yard_probs.items()},
             "catch_probs": {str(k): round(p, 4) for k, p in pred.catch_probs.items()},
         }))

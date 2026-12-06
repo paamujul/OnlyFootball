@@ -333,7 +333,6 @@ export interface ReceivingFloorReceiver {
   team: string
   opponent: string
   edge_bin: 'tough' | 'neutral' | 'soft'
-  floor: number | null
   yard_probs: Record<string, number>
   catch_probs: Record<string, number>
   slot?: number
@@ -348,13 +347,6 @@ export interface ReceivingFloorGame {
 export interface ReceivingFloorReport {
   season: number
   phase: string
-  cutoff: number | null
-  cutoff_used: number
-  cutoff_source: 'tuned' | 'default'
-  safe: boolean
-  verified_season: number | null
-  verified_hit_rate: number | null
-  verified_floor_games: number | null
   games: ReceivingFloorGame[]
   note: string
 }
@@ -364,22 +356,12 @@ export interface BacktestWindow {
   tune_season: number
   test_season: number
   games: number
-  tuned: boolean
-  cutoff: number | null
-  floor_cutoff_used: number
-  floor_games: number
-  floor_hit_rate: number | null
   calibration: { yards: CalibrationBucket[]; catches: CalibrationBucket[] }
 }
 export interface ReceivingFloorBacktest { windows: BacktestWindow[] }
 
 export interface IIBacktestWindow {
   games: number
-  tuned: boolean
-  cutoff: number | null
-  floor_cutoff_used: number
-  floor_games: number
-  floor_hit_rate: number | null
   calibration: { yards: CalibrationBucket[]; catches: CalibrationBucket[] }
   train_weeks: number[]
   tune_weeks: number[]
@@ -387,12 +369,6 @@ export interface IIBacktestWindow {
 }
 export interface ReceivingFloorIIReport {
   season: number
-  cutoff: number | null
-  cutoff_used: number
-  cutoff_source: 'tuned' | 'default'
-  safe: boolean
-  verified_hit_rate: number | null
-  verified_floor_games: number | null
   backtest: IIBacktestWindow | null
   games: ReceivingFloorGame[]
   note: string

@@ -1,9 +1,9 @@
-"""Receiving-yards floor: naive Bayes model, safe floor, calibration, backtest.
+"""Receiving yards/catches: naive Bayes model, calibration, backtest.
 
 Works only on the ``Example`` rows built by ``receiving_floor`` (no database
-access). The backtest is walk-forward: each window fits on its train seasons,
-tunes the floor cutoff on its tune season and reports on its test season with
-no re-tuning, so tuning data and reported data never overlap.
+access). The backtest is walk-forward: each window fits on its train seasons
+and reports calibration on its test season. The tune split is kept (unused by
+the model) so windows stay comparable with the earlier tuned versions.
 """
 from __future__ import annotations
 
@@ -29,9 +29,6 @@ from app.ml.naive_bayes import (
 
 YARD_THRESHOLDS = tuple(range(10, 101, 10))
 CATCH_THRESHOLDS = tuple(range(2, 9))
-CUTOFF_LADDER = (0.90, 0.93, 0.95, 0.97)
-TARGET_HIT_RATE = 0.90
-MIN_FLOOR_GAMES = 30  # realized floor sample needed before the label can say safe
 # (train seasons, tune season, test season)
 BACKTEST_WINDOWS = (
     (tuple(range(2021, 2023)), 2023, 2024),
@@ -109,35 +106,6 @@ def edge_label(model: FloorModel, edge: float) -> str:
     return _EDGE_LABELS[bin_index(edge, model.edge_edges)]
 
 
-def safe_floor(yard_probs: dict[int, float], cutoff: float) -> int | None:
-    passing = [t for t, p in yard_probs.items() if p >= cutoff]
-    return max(passing) if passing else None
-
-
-def floor_hit_rate(
-    scored: Sequence[tuple[dict[int, float], int]], cutoff: float
-) -> tuple[int, float | None]:
-    """(games that got a floor, fraction of those whose actual yards reached it)."""
-    hits = []
-    for probs, actual in scored:
-        floor = safe_floor(probs, cutoff)
-        if floor is not None:
-            hits.append(actual >= floor)
-    return len(hits), (sum(hits) / len(hits) if hits else None)
-
-
-def tune_cutoff(
-    scored: Sequence[tuple[dict[int, float], int]],
-    target: float = TARGET_HIT_RATE,
-    ladder: Sequence[float] = CUTOFF_LADDER,
-) -> float | None:
-    for cutoff in ladder:
-        n, rate = floor_hit_rate(scored, cutoff)
-        if n >= 1 and rate >= target:
-            return cutoff
-    return None
-
-
 def calibration_buckets(pairs: Sequence[tuple[float, int]]) -> list[dict]:
     """Pool (predicted probability, 0/1 outcome) pairs into 0.1-wide buckets."""
     sums = [[0, 0.0, 0] for _ in range(CALIBRATION_BUCKETS)]  # n, sum p, sum outcome
@@ -162,23 +130,14 @@ def calibration_buckets(pairs: Sequence[tuple[float, int]]) -> list[dict]:
 def evaluate_window(
     train: Sequence[Example], tune: Sequence[Example], test: Sequence[Example],
 ) -> dict:
-    """Fit on train, tune the cutoff on tune, report on test with no re-tuning."""
+    """Fit on train and report calibration on test. ``tune`` is accepted so the
+    split shape is unchanged, but nothing is tuned on it."""
     model = fit_model(train)
-    tune_scored = [(predict(model, e).yard_probs, e.yards) for e in tune]
-    cutoff = tune_cutoff(tune_scored)
-    used = cutoff if cutoff is not None else CUTOFF_LADDER[0]
-
     test_preds = [(predict(model, e), e) for e in test]
-    floor_games, rate = floor_hit_rate([(p.yard_probs, e.yards) for p, e in test_preds], used)
     yard_pairs = [(p.yard_probs[t], int(e.yards >= t)) for p, e in test_preds for t in YARD_THRESHOLDS]
     catch_pairs = [(p.catch_probs[k], int(e.catches >= k)) for p, e in test_preds for k in CATCH_THRESHOLDS]
     return {
         "games": len(test),
-        "tuned": cutoff is not None,
-        "cutoff": cutoff,
-        "floor_cutoff_used": used,
-        "floor_games": floor_games,
-        "floor_hit_rate": rate,
         "calibration": {
             "yards": calibration_buckets(yard_pairs),
             "catches": calibration_buckets(catch_pairs),
@@ -257,42 +216,13 @@ def floor_backtest(session: Session, season: int) -> dict:
         lambda: backtest(_examples_for(session, season, bounds)))
 
 
-def _live_cutoff(labelled: Sequence[Example], season: int) -> float | None:
-    earlier = sorted({e.season for e in labelled if e.season < season})
-    if not earlier:
-        return None
-    tune_season = earlier[-1]
-    train = [e for e in labelled if e.season < tune_season]
-    tune = [e for e in labelled if e.season == tune_season]
-    if not train or not tune:
-        return None
-    try:
-        model = fit_model(train)
-        return tune_cutoff([(predict(model, e).yard_probs, e.yards) for e in tune])
-    except ValueError:
-        return None
-
-
 def _empty_report(season: int, phase: str) -> dict:
-    return {"season": season, "phase": phase, "cutoff": None, "cutoff_used": CUTOFF_LADDER[0],
-            "cutoff_source": "default", "safe": False, "verified_season": None, "verified_hit_rate": None,
-            "verified_floor_games": None, "games": [], "note": ACTIVE_NOTE}
+    return {"season": season, "phase": phase, "games": [], "note": ACTIVE_NOTE}
 
 
 def _build_report(session: Session, season: int, bounds: tuple[int, int]) -> dict:
     out = _empty_report(season, "reg")
-    window_ok = False
     examples = _examples_for(session, season, bounds)
-    windows = backtest(examples)["windows"]
-    if windows:
-        last = windows[-1]
-        rate = last["floor_hit_rate"]
-        out["verified_season"] = last["test_season"]
-        out["verified_hit_rate"] = rate
-        out["verified_floor_games"] = last["floor_games"]
-        window_ok = (bool(last["tuned"]) and rate is not None
-                     and rate >= TARGET_HIT_RATE
-                     and last["floor_games"] >= MIN_FLOOR_GAMES)
 
     upcoming = build_upcoming(session, season)
     if not upcoming:
@@ -302,13 +232,6 @@ def _build_report(session: Session, season: int, bounds: tuple[int, int]) -> dic
     if not labelled:
         return out
     model = fit_model(labelled)
-    cutoff = _live_cutoff(labelled, season)
-    out["cutoff"] = cutoff
-    out["cutoff_source"] = "tuned" if cutoff is not None else "default"
-    used = cutoff if cutoff is not None else CUTOFF_LADDER[0]
-    out["cutoff_used"] = used
-    # "Safe" needs the verified window to have tuned AND today's floors to use a tuned cutoff.
-    out["safe"] = window_ok and out["cutoff_source"] == "tuned"
 
     game_ids = {e.game_id for e in upcoming}
     rows = {g.id: g for g in session.scalars(select(Game).where(Game.id.in_(game_ids)))}
@@ -318,14 +241,13 @@ def _build_report(session: Session, season: int, bounds: tuple[int, int]) -> dic
         by_game.setdefault(e.game_id, []).append({
             "player_id": e.player_id, "name": e.name, "team": e.team,
             "opponent": e.opponent, "edge_bin": edge_label(model, e.edge),
-            "floor": safe_floor(pred.yard_probs, used),
             "yard_probs": {str(t): round(p, 4) for t, p in pred.yard_probs.items()},
             "catch_probs": {str(k): round(p, 4) for k, p in pred.catch_probs.items()},
         })
     games = []
     for gid, receivers in by_game.items():
         g = rows[gid]
-        receivers.sort(key=lambda r: (r["floor"] is None, -(r["floor"] or 0), r["name"]))
+        receivers.sort(key=lambda r: (-r["yard_probs"]["50"], r["name"]))
         games.append({"game_id": gid, "week": g.week, "home": g.home_team,
                       "away": g.away_team, "receivers": receivers})
     games.sort(key=lambda x: (x["week"], x["game_id"]))

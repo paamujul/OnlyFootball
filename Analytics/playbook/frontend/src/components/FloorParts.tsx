@@ -12,11 +12,6 @@ export const pct = (p: number | null | undefined, d = 0) => {
   if (v < 1) return '<1%'
   return `${v.toFixed(d)}%`
 }
-// truncate (never round up) to one decimal, so 0.8996 cannot read "90.0%" next to "fell short of 90%"
-export const pctFloor = (p: number) => {
-  const v = Math.floor(p * 1000) / 10
-  return v > 99 ? '>99%' : v < 1 ? '<1%' : `${v.toFixed(1)}%`
-}
 const rawPct = (p: number) => `${Math.round(p * 100)}%`
 
 export function Cell({ p }: { p: number | undefined }) {
@@ -35,10 +30,7 @@ export function Row({ r, mode }: { r: ReceivingFloorReceiver; mode: 'yards' | 'c
       </th>
       <td><span className={`dm-tag ${r.edge_bin}`}>{r.edge_bin}</span></td>
       {mode === 'yards' ? (
-        <>
-          <td className="dm-p">{r.floor == null ? 'none' : `${r.floor}+`}</td>
-          {YARDS.map((y) => <Cell key={y} p={r.yard_probs[String(y)]} />)}
-        </>
+        YARDS.map((y) => <Cell key={y} p={r.yard_probs[String(y)]} />)
       ) : (
         CATCHES.map((c) => <Cell key={c} p={r.catch_probs[String(c)]} />)
       )}

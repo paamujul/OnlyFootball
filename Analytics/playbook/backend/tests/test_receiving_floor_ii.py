@@ -379,8 +379,7 @@ def test_backtest_weeks_splits_by_week_without_overlap():
     assert r["games"] == 3 * 60
     assert not set(r["train_weeks"]) & set(r["tune_weeks"])
     assert not set(r["tune_weeks"]) & set(r["test_weeks"])
-    assert {"tuned", "cutoff", "floor_cutoff_used", "floor_games",
-            "floor_hit_rate", "calibration"} <= set(r)
+    assert {"games", "calibration", "train_weeks", "tune_weeks", "test_weeks"} == set(r)
 
 
 def test_backtest_weeks_none_when_too_few_weeks():
@@ -447,57 +446,42 @@ def _patch_data(monkeypatch, session, examples, upcoming):
     monkeypatch.setattr(ii_model, "build_upcoming_ii", lambda s, season=2026: upcoming)
 
 
-def _window(rate, floor_games, tuned=True):
-    return {"games": 180, "tuned": tuned, "cutoff": 0.93 if tuned else None,
-            "floor_cutoff_used": 0.93, "floor_games": floor_games,
-            "floor_hit_rate": rate, "calibration": {},
-            "train_weeks": [1], "tune_weeks": [2], "test_weeks": [3]}
+_BANNED = {"floor", "safe", "cutoff", "cutoff_used", "cutoff_source", "verified_hit_rate",
+           "verified_floor_games", "floor_games", "floor_hit_rate", "tuned", "floor_cutoff_used"}
+
+
+def _no_floor_keys(obj):
+    if isinstance(obj, dict):
+        assert not _BANNED & set(obj), _BANNED & set(obj)
+        for v in obj.values():
+            _no_floor_keys(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            _no_floor_keys(v)
 
 
 def test_report_empty_without_2026_data(session):
     r = receiving_floor_ii_report(session)
-    assert r["season"] == 2026 and r["games"] == [] and r["safe"] is False
-    assert r["backtest"] is None and r["cutoff_source"] == "default"
-    assert r["cutoff_used"] == 0.90 and r["note"]
+    assert r["season"] == 2026 and r["games"] == [] and r["note"]
+    assert r["backtest"] is None
+    _no_floor_keys(r)
 
 
-def test_report_safe_false_when_window_missing(session, monkeypatch):
+def test_report_has_no_backtest_when_window_missing(session, monkeypatch):
     _patch_data(monkeypatch, session, _examples(range(4, 6)), _upcoming())
     r = receiving_floor_ii_report(session)
-    assert r["backtest"] is None and r["safe"] is False
-    assert r["verified_hit_rate"] is None and r["verified_floor_games"] is None
+    assert r["backtest"] is None
     assert len(r["games"]) == 1
 
 
-def test_report_no_upcoming_keeps_backtest_fields(session, monkeypatch):
+def test_report_no_upcoming_keeps_backtest(session, monkeypatch):
     _patch_data(monkeypatch, session, _examples(range(4, 12)), [])
     r = receiving_floor_ii_report(session)
     assert r["games"] == [] and r["backtest"] is not None
-    assert r["verified_floor_games"] == r["backtest"]["floor_games"]
+    _no_floor_keys(r)
 
 
-@pytest.mark.parametrize("floor_games,safe", [(29, False), (30, True)])
-def test_thin_window_is_not_verified_even_at_100_percent(
-        session, monkeypatch, floor_games, safe):
-    _patch_data(monkeypatch, session, _examples(range(4, 12)), _upcoming())
-    monkeypatch.setattr(ii_model, "backtest_weeks",
-                        lambda ex, before_week=None: _window(1.0, floor_games))
-    r = receiving_floor_ii_report(session)
-    assert r["safe"] is safe
-    assert r["cutoff"] == 0.93 and r["cutoff_source"] == "tuned"
-    assert r["verified_hit_rate"] == 1.0 and r["verified_floor_games"] == floor_games
-
-
-def test_untuned_window_is_default_cutoff_and_not_safe(session, monkeypatch):
-    _patch_data(monkeypatch, session, _examples(range(4, 12)), _upcoming())
-    monkeypatch.setattr(ii_model, "backtest_weeks",
-                        lambda ex, before_week=None: _window(1.0, 100, tuned=False))
-    r = receiving_floor_ii_report(session)
-    assert r["safe"] is False and r["cutoff"] is None
-    assert r["cutoff_source"] == "default" and r["cutoff_used"] == 0.90
-
-
-def test_report_receivers_carry_slot_and_floor_none_allowed(session, monkeypatch):
+def test_report_receivers_carry_slot(session, monkeypatch):
     _patch_data(monkeypatch, session, _examples(range(4, 12)), _upcoming())
     r = receiving_floor_ii_report(session)
     (game,) = r["games"]
@@ -508,16 +492,7 @@ def test_report_receivers_carry_slot_and_floor_none_allowed(session, monkeypatch
     assert rec["edge_bin"] in {"tough", "neutral", "soft"}
     assert list(rec["yard_probs"]) == [str(t) for t in range(10, 101, 10)]
     assert list(rec["catch_probs"]) == [str(k) for k in range(2, 9)]
-    assert all(x["floor"] is None or isinstance(x["floor"], int) for x in game["receivers"])
-
-
-@pytest.mark.parametrize("rate,floor_games,safe", [
-    (0.8999, 30, False), (0.90, 30, True), (None, 30, False)])
-def test_hit_rate_boundary_decides_safe(session, monkeypatch, rate, floor_games, safe):
-    _patch_data(monkeypatch, session, _examples(range(4, 12)), _upcoming())
-    monkeypatch.setattr(ii_model, "backtest_weeks",
-                        lambda ex, before_week=None: _window(rate, floor_games))
-    assert receiving_floor_ii_report(session)["safe"] is safe
+    _no_floor_keys(r)
 
 
 def test_report_window_excludes_partial_week_but_live_fit_keeps_it(session, monkeypatch):

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { ReceivingFloorBacktest, ReceivingFloorReport } from '../api'
 import { useSeason } from '../state'
-import { YARDS, CATCHES, pct, pctFloor, friendlyError, Row, Calibration } from '../components/FloorParts'
+import { YARDS, CATCHES, friendlyError, Row, Calibration } from '../components/FloorParts'
 
 type ReportRes = { key: string; report: ReceivingFloorReport } | { key: string; error: string }
 type BacktestRes = { key: string; backtest: ReceivingFloorBacktest } | { key: string; error: string }
@@ -38,37 +38,10 @@ export default function DataModelingPage() {
     const { report } = reportRes
     const btWindows = bt && 'backtest' in bt ? bt.backtest.windows : null
     const outOfScope = phase !== 'reg'
-      || (report.games.length === 0 && report.verified_season == null && btWindows != null && btWindows.length === 0)
-    const sea = report.verified_season
-    const rate = report.verified_hit_rate
-    const n = report.verified_floor_games
-    let status: string
-    if (outOfScope) {
-      status = 'The model covers regular-season weeks only.'
-    } else if (report.safe && sea != null && rate != null && n != null) {
-      status = `Method checked on ${sea} games it had never seen: ${n} receiver-games got a floor and ${pct(rate, 1)} of those floors held. Today's numbers use the same method refit on all seasons through this week.`
-    } else if (report.safe) {
-      status = 'Safe (details unavailable).'
-    } else if (sea != null && rate != null && n != null) {
-      const why: string[] = []
-      if (rate < 0.9) why.push('the hit rate fell short of 90%')
-      if (n < 30) why.push(`only ${n} games`)
-      if (btWindows && btWindows.length > 0 && !btWindows[btWindows.length - 1].tuned) why.push('the cutoff could not be tuned in that test')
-      if (report.cutoff_source !== 'tuned') why.push("today's cutoff is untuned")
-      status = `Not verified: in ${sea}, floors held ${pctFloor(rate)} of the time over ${n} games. A floor counts as verified only if it held at least 90% of the time over at least 30 games, with a cutoff tuned on the season before.${why.length ? ` Here ${why.join(' and ')}.` : ''}${bt && 'error' in bt ? ' The detailed backtest could not be loaded.' : ''}`
-    } else if (bt && 'error' in bt) {
-      status = 'Not verified: the backtest could not be loaded.'
-    } else {
-      status = 'Not verified: no backtest available yet.'
-    }
+      || (report.games.length === 0 && btWindows != null && btWindows.length === 0)
     body = (
       <>
-        <p className="verdict">
-          {status}
-          {!outOfScope && report.games.length > 0 && (
-            <> Floors use a {report.cutoff_used} cutoff ({report.cutoff_source === 'tuned' ? 'tuned on last season' : 'default, untuned — not verified'}).</>
-          )}
-        </p>
+        {outOfScope && <p className="verdict">The model covers regular-season weeks only.</p>}
         {report.note && <p className="verdict warn">{report.note}</p>}
 
         {!outOfScope && (<>
@@ -91,7 +64,6 @@ export default function DataModelingPage() {
                     <tr>
                       <th scope="col">Receiver</th>
                       <th scope="col">Matchup</th>
-                      {mode === 'yards' && <th scope="col" style={{ textAlign: 'right' }}>Floor</th>}
                       {cols.map((c) => <th key={c} scope="col" style={{ textAlign: 'right' }}>{c}+</th>)}
                     </tr>
                   </thead>
@@ -115,10 +87,7 @@ export default function DataModelingPage() {
           ) : (
             bt.backtest.windows.map((w) => (
               <div key={w.test_season}>
-                <p>
-                  Tested on {w.test_season}: {w.games} games, {w.floor_games} got a floor, floors held {report.safe || w.floor_hit_rate == null ? pct(w.floor_hit_rate, 1) : pctFloor(w.floor_hit_rate)}{' '}
-                  <span className="note">(cutoff {w.floor_cutoff_used}, {w.tuned ? 'tuned' : 'not tuned'})</span>
-                </p>
+                <p>Tested on {w.test_season}: {w.games} receiver-games.</p>
                 <Calibration title="Calibration (yards)" rows={w.calibration.yards} />
                 <Calibration title="Calibration (catches)" rows={w.calibration.catches} />
               </div>
@@ -134,7 +103,7 @@ export default function DataModelingPage() {
     <div>
       <div className="page-head">
         <h1>Data modeling</h1>
-        <span className="sub">Chance each receiver clears a yardage or catch number, from a Naive Bayes model. The numbers depend only on matchup tier (3) and recent-form tier (4), so receivers in the same group show the same numbers. "none" means no yardage reached the cutoff.</span>
+        <span className="sub">Chance each receiver clears a yardage or catch number, from a Naive Bayes model. The numbers depend only on matchup tier (3) and recent-form tier (4), so receivers in the same group show the same numbers.</span>
       </div>
       {body}
     </div>

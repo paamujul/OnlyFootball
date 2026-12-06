@@ -162,6 +162,20 @@ def test_heatmap_redzone_matchup_excludes_plays_outside_red_zone(client, session
 
 # --- receiving floor ---------------------------------------------------------
 
+def _assert_no_floor_keys(body):
+    """The safe-floor / cutoff / verdict concept is gone from every payload."""
+    banned = {"floor", "safe", "cutoff", "cutoff_used", "cutoff_source", "verified_season",
+              "verified_hit_rate", "verified_floor_games", "floor_games", "floor_hit_rate",
+              "tuned", "floor_cutoff_used"}
+    if isinstance(body, dict):
+        assert not banned & set(body), banned & set(body)
+        for v in body.values():
+            _assert_no_floor_keys(v)
+    elif isinstance(body, list):
+        for v in body:
+            _assert_no_floor_keys(v)
+
+
 def _seed_floor(session):
     """2024 history with one labelled example (week 5) and AAA/BBB scheduled in week 6."""
     from tests.test_receiving_floor import _game, _history_2023, _seed, NAME, W1
@@ -176,8 +190,7 @@ def test_receiving_floor_endpoint_empty_when_nothing_scheduled(client):
     assert r.status_code == 200
     body = r.json()
     assert body["games"] == [] and body["note"]
-    assert body["safe"] is False and body["verified_season"] is None
-    assert body["cutoff_used"] == 0.90
+    _assert_no_floor_keys(body)
 
 
 def test_receiving_floor_endpoint_shape(client, session):
@@ -186,12 +199,8 @@ def test_receiving_floor_endpoint_shape(client, session):
     assert r.status_code == 200
     assert r.headers["Cache-Control"] == "public, max-age=300"
     body = r.json()
-    assert set(body) == {"season", "phase", "cutoff", "safe", "verified_season",
-                         "verified_hit_rate", "games", "note",
-                         "cutoff_source", "verified_floor_games", "cutoff_used"}
-    assert body["cutoff"] is None and body["cutoff_source"] == "default"
-    from app.analytics.receiving_floor_model import CUTOFF_LADDER as _L
-    assert body["cutoff_used"] == _L[0]
+    assert set(body) == {"season", "phase", "games", "note"}
+    _assert_no_floor_keys(body)
     (game,) = body["games"]
     assert (game["week"], game["home"], game["away"]) == (6, "AAA", "BBB")
     (rec,) = game["receivers"]
@@ -201,10 +210,6 @@ def test_receiving_floor_endpoint_shape(client, session):
     for probs in (rec["yard_probs"], rec["catch_probs"]):
         vals = list(probs.values())
         assert vals == sorted(vals, reverse=True)
-    # untuned: floors still come from the first ladder value
-    from app.analytics.receiving_floor_model import CUTOFF_LADDER
-    expected = [int(t) for t, p in rec["yard_probs"].items() if p >= CUTOFF_LADDER[0]]
-    assert rec["floor"] == (max(expected) if expected else None)
 
 
 def test_receiving_floor_non_reg_phase_returns_no_games(client, session):
@@ -218,65 +223,6 @@ def test_backtest_endpoint_returns_windows_list(client):
     assert r.status_code == 200
     assert r.json() == {"windows": []}
     assert r.headers["Cache-Control"] == "public, max-age=300"
-
-
-def _window(rate, floor_games=100, test_season=2025, tuned=True):
-    return {"windows": [{"train_seasons": [], "tune_season": test_season - 1,
-                         "test_season": test_season, "games": 1, "tuned": tuned,
-                         "cutoff": 0.9, "floor_cutoff_used": 0.9, "floor_games": floor_games,
-                         "floor_hit_rate": rate, "calibration": {}}]}
-
-
-@pytest.mark.parametrize("rate,floor_games,safe", [
-    (0.85, 100, False), (0.90, 100, True), (None, 100, False),
-    (0.95, 5, False), (0.90, 30, True), (0.90, 29, False)])
-def test_safe_label_needs_rate_and_sample(client, session, monkeypatch, rate, floor_games, safe):
-    from app.analytics import receiving_floor_model as m
-    _seed_floor(session)
-    monkeypatch.setattr(m, "backtest", lambda examples: _window(rate, floor_games))
-    monkeypatch.setattr(m, "_live_cutoff", lambda labelled, season: 0.90)
-    body = client.get("/api/modeling/receiving-floor",
-                      params={"season": 2024, "phase": "reg"}).json()
-    assert body["safe"] is safe
-    assert body["verified_season"] == 2025 and body["verified_hit_rate"] == rate
-    assert body["verified_floor_games"] == floor_games
-
-
-def test_safe_false_when_latest_window_not_tuned(client, session, monkeypatch):
-    from app.analytics import receiving_floor_model as m
-    _seed_floor(session)
-    monkeypatch.setattr(m, "backtest", lambda examples: _window(0.95, 250, tuned=False))
-    monkeypatch.setattr(m, "_live_cutoff", lambda labelled, season: 0.90)
-    body = client.get("/api/modeling/receiving-floor", params={"season": 2024}).json()
-    assert body["safe"] is False and body["verified_hit_rate"] == 0.95
-
-
-def test_safe_false_when_live_cutoff_is_default(client, session, monkeypatch):
-    from app.analytics import receiving_floor_model as m
-    _seed_floor(session)
-    monkeypatch.setattr(m, "backtest", lambda examples: _window(0.95, 250))
-    monkeypatch.setattr(m, "_live_cutoff", lambda labelled, season: None)
-    body = client.get("/api/modeling/receiving-floor", params={"season": 2024}).json()
-    assert body["safe"] is False and body["cutoff_source"] == "default"
-    assert body["cutoff_used"] == m.CUTOFF_LADDER[0]
-
-
-def test_cutoff_used_reports_tuned_value(client, session, monkeypatch):
-    from app.analytics import receiving_floor_model as m
-    _seed_floor(session)
-    monkeypatch.setattr(m, "_live_cutoff", lambda labelled, season: 0.95)
-    body = client.get("/api/modeling/receiving-floor", params={"season": 2024}).json()
-    assert body["cutoff"] == 0.95 and body["cutoff_used"] == 0.95
-
-
-def test_safe_label_false_when_no_windows(client, session, monkeypatch):
-    from app.analytics import receiving_floor_model as m
-    _seed_floor(session)
-    monkeypatch.setattr(m, "backtest", lambda examples: {"windows": []})
-    body = client.get("/api/modeling/receiving-floor", params={"season": 2024}).json()
-    assert body["safe"] is False
-    assert body["verified_season"] is None and body["verified_hit_rate"] is None
-    assert body["verified_floor_games"] is None
 
 
 # --- input bounds and example reuse ------------------------------------------
@@ -299,8 +245,8 @@ def test_junk_inputs_never_build_examples(client, session, monkeypatch):
         r = client.get("/api/modeling/receiving-floor", params={"season": season})
         assert r.status_code == 200
         body = r.json()
-        assert body["games"] == [] and body["safe"] is False and body["cutoff"] is None
-        assert body["verified_season"] is None and body["cutoff_source"] == "default"
+        assert body["games"] == []
+        _assert_no_floor_keys(body)
         assert client.get("/api/modeling/receiving-floor/backtest",
                           params={"season": season}).json() == {"windows": []}
     assert client.get("/api/modeling/receiving-floor",
@@ -368,24 +314,25 @@ def _live_setup(session, monkeypatch, upcoming_spec, probs_by_name=None, history
     return hist, up
 
 
-def _probs(floor, p=0.99):
-    """Yard probs that pass any cutoff up to ``floor`` and nothing above (None -> none)."""
-    return {t: (p if floor is not None and t <= floor else 0.05) for t in range(10, 101, 10)}
+def _probs(p50):
+    """Yard probs (non-increasing) whose 50-yard tile is ``p50``."""
+    return {t: (0.99 if t < 50 else p50) for t in range(10, 101, 10)}
 
 
 def test_receiver_and_game_sort_order(client, session, monkeypatch):
     spec = [("g_a", 11, "Zed"), ("g_z", 10, "Cy"), ("g_b", 10, "Bob"), ("g_z", 10, "Di"),
             ("g_z", 10, "Al"), ("g_z", 10, "Bob"), ("g_b", 10, "Eve")]
-    probs = {"Zed": _probs(30), "Cy": _probs(None), "Bob": _probs(50), "Di": _probs(80),
-             "Al": _probs(50), "Eve": _probs(20)}
+    probs = {"Zed": _probs(0.3), "Cy": _probs(0.05), "Bob": _probs(0.5), "Di": _probs(0.8),
+             "Al": _probs(0.5), "Eve": _probs(0.2)}
     _live_setup(session, monkeypatch, spec, probs)
     body = client.get("/api/modeling/receiving-floor", params={"season": 2025}).json()
+    _assert_no_floor_keys(body)
     assert [g["game_id"] for g in body["games"]] == ["g_b", "g_z", "g_a"]
-    order = {g["game_id"]: [(r["name"], r["floor"]) for r in g["receivers"]]
-             for g in body["games"]}
-    assert order["g_z"] == [("Di", 80), ("Al", 50), ("Bob", 50), ("Cy", None)]
-    assert order["g_b"] == [("Bob", 50), ("Eve", 20)]
-    assert order["g_a"] == [("Zed", 30)]
+    order = {g["game_id"]: [r["name"] for r in g["receivers"]] for g in body["games"]}
+    # Highest 50+ yard chance first; ties by name.
+    assert order["g_z"] == ["Di", "Al", "Bob", "Cy"]
+    assert order["g_b"] == ["Bob", "Eve"]
+    assert order["g_a"] == ["Zed"]
 
 
 def test_probabilities_rounded_to_four_decimals(client, session, monkeypatch):
@@ -400,55 +347,6 @@ def test_probabilities_rounded_to_four_decimals(client, session, monkeypatch):
                      params={"season": 2025}).json()["games"][0]["receivers"][0]
     assert set(rec["yard_probs"].values()) == {0.1235}
     assert set(rec["catch_probs"].values()) == {0.9877}
-
-
-def test_tuned_cutoff_used_for_floors_and_reported(client, session, monkeypatch):
-    from app.analytics import receiving_floor_model as m
-    probs = {"Al": {t: 0.96 if t <= 40 else 0.2 for t in range(10, 101, 10)}}
-    _live_setup(session, monkeypatch, [("g_a", 10, "Al")], probs)
-    seen = []
-    monkeypatch.setattr(m, "tune_cutoff", lambda scored, *a, **k: (seen.append(scored), 0.95)[1])
-    body = client.get("/api/modeling/receiving-floor", params={"season": 2025}).json()
-    assert body["cutoff"] == 0.95 and body["cutoff_source"] == "tuned"
-    assert body["games"][0]["receivers"][0]["floor"] == 40
-    assert seen  # live tuning ran
-
-
-def test_tuned_cutoff_beats_default_floor(client, session, monkeypatch):
-    """0.93 and 0.90 give different floors: the floor must come from the tuned value."""
-    from app.analytics import receiving_floor_model as m
-    probs = {"Al": {t: 0.92 if t <= 40 else (0.94 if t == 60 else 0.1)
-                    for t in range(10, 101, 10)}}
-    _live_setup(session, monkeypatch, [("g_a", 10, "Al")], probs)
-    monkeypatch.setattr(m, "tune_cutoff", lambda scored, *a, **k: 0.93)
-    body = client.get("/api/modeling/receiving-floor", params={"season": 2025}).json()
-    assert body["games"][0]["receivers"][0]["floor"] == 60  # only 60 clears 0.93
-
-
-def test_untuned_live_cutoff_is_default_source(client, session, monkeypatch):
-    from app.analytics import receiving_floor_model as m
-    probs = {"Al": {t: 0.92 if t <= 40 else 0.1 for t in range(10, 101, 10)}}
-    _live_setup(session, monkeypatch, [("g_a", 10, "Al")], probs)
-    monkeypatch.setattr(m, "tune_cutoff", lambda scored, *a, **k: None)
-    body = client.get("/api/modeling/receiving-floor", params={"season": 2025}).json()
-    assert body["cutoff"] is None and body["cutoff_source"] == "default"
-    assert body["games"][0]["receivers"][0]["floor"] == 40  # 0.92 >= ladder[0]=0.90
-
-
-def test_live_tuning_never_sees_tune_season_or_later(session, monkeypatch):
-    from app.analytics import receiving_floor_model as m
-    hist, _ = _live_setup(session, monkeypatch, [("g_a", 10, "Al")])
-    fits, scored_seasons = [], []
-    real_fit = m.fit_model
-    monkeypatch.setattr(m, "fit_model", lambda train: (fits.append({e.season for e in train}),
-                                                      real_fit(train))[1])
-    real_tune = m.tune_cutoff
-    monkeypatch.setattr(m, "tune_cutoff", lambda scored, *a, **k: (
-        scored_seasons.append(len(scored)), real_tune(scored, *a, **k))[1])
-    labelled = [e for e in hist if e.yards is not None]
-    m._live_cutoff(labelled, 2025)
-    assert fits == [{2021, 2022, 2023}]          # trained strictly before tune season 2024
-    assert scored_seasons == [sum(e.season == 2024 for e in labelled)]
 
 
 def test_repeated_requests_return_equal_payloads(client, session, monkeypatch):
@@ -486,4 +384,5 @@ def test_receiving_floor_ii_endpoint(client):
     assert r.status_code == 200
     assert r.headers["Cache-Control"] == "public, max-age=300"
     body = r.json()
-    assert body["season"] == 2026 and body["games"] == [] and body["safe"] is False
+    assert body["season"] == 2026 and body["games"] == []
+    _assert_no_floor_keys(body)

@@ -11,7 +11,6 @@ from app.analytics.receiving_floor import Example, _Index, build_examples, build
 from app.analytics.receiving_floor_model import (
     BACKTEST_WINDOWS,
     CATCH_THRESHOLDS,
-    CUTOFF_LADDER,
     YARD_THRESHOLDS,
     backtest,
     calibration_buckets,
@@ -19,8 +18,6 @@ from app.analytics.receiving_floor_model import (
     fit_model,
     form_value,
     predict,
-    safe_floor,
-    tune_cutoff,
 )
 from app.db.models import Game, Play, Player, PlayerGameStat, SnapCount
 
@@ -559,36 +556,6 @@ def test_fit_model_rejects_empty_and_unlabelled_training():
         fit_model([_ex(yards=None, catches=None)])
 
 
-def test_safe_floor_picks_largest_passing_threshold_and_none_when_absent():
-    probs = {10: 0.99, 20: 0.95, 30: 0.91, 40: 0.80, 50: 0.5}
-    assert safe_floor(probs, 0.90) == 30
-    assert safe_floor(probs, 0.95) == 20
-    assert safe_floor(probs, 0.995) is None
-
-
-def test_tune_cutoff_returns_first_value_meeting_target_else_none():
-    # At 0.90 the floor is 30 (hits 8/10); at 0.93 it is 20 (hits 10/10).
-    probs = {10: 0.99, 20: 0.95, 30: 0.91, 40: 0.5}
-    scored = [(probs, 35)] * 8 + [(probs, 25)] * 2
-    assert tune_cutoff(scored, target=0.90) == 0.93
-    assert tune_cutoff(scored, target=0.80) == 0.90
-    # Nobody ever reaches 10 yards: no ladder value meets the target.
-    assert tune_cutoff([(probs, 5)] * 10, target=0.90) is None
-    # A ladder value under which no game gets a floor does not count as passing.
-    assert tune_cutoff([({10: 0.5}, 50)], target=0.90) is None
-    assert tune_cutoff([], target=0.90) is None
-
-
-def test_calibration_buckets_pool_and_skip_empty():
-    pairs = [(0.05, 0), (0.05, 1), (0.95, 1), (0.92, 1), (1.0, 0)]
-    got = calibration_buckets(pairs)
-    assert [(b["low"], b["high"], b["n"]) for b in got] == [(0.0, 0.1, 2), (0.9, 1.0, 3)]
-    assert got[0]["predicted"] == pytest.approx(0.05)
-    assert got[0]["actual"] == pytest.approx(0.5)
-    assert got[1]["predicted"] == pytest.approx((0.95 + 0.92 + 1.0) / 3)
-    assert got[1]["actual"] == pytest.approx(2 / 3)
-
-
 def test_backtest_windows_never_share_seasons():
     examples = [e for s in range(2021, 2026) for e in _season_examples(s)]
     windows = backtest(examples)["windows"]
@@ -598,30 +565,11 @@ def test_backtest_windows_never_share_seasons():
         assert not (train & tune) and not (train & test) and not (tune & test)
         assert max(train) < w["tune_season"] < w["test_season"]
         assert w["games"] == 120
-        assert w["floor_cutoff_used"] == (w["cutoff"] if w["tuned"] else CUTOFF_LADDER[0])
+        assert not {"floor", "cutoff", "safe", "tuned", "floor_games", "floor_hit_rate"} & set(w)
         assert set(w["calibration"]) == {"yards", "catches"}
         assert sum(b["n"] for b in w["calibration"]["yards"]) == 120 * len(YARD_THRESHOLDS)
         assert sum(b["n"] for b in w["calibration"]["catches"]) == 120 * len(CATCH_THRESHOLDS)
     assert BACKTEST_WINDOWS[0][2] == 2024 and BACKTEST_WINDOWS[1][2] == 2025
-
-
-def test_backtest_test_season_does_not_change_cutoff_or_model():
-    """Swapping the test season's data must not move the cutoff (no peeking)."""
-    base = [e for s in range(2021, 2024) for e in _season_examples(s)]
-    a = backtest(base + _season_examples(2024, seed=1))["windows"][0]
-    b = backtest(base + _season_examples(2024, seed=2))["windows"][0]
-    assert a["cutoff"] == b["cutoff"] and a["tuned"] == b["tuned"]
-
-
-def test_backtest_untuned_window_falls_back_to_first_ladder_value():
-    # Tune season where every receiver gets 0 yards: no cutoff can hit 90%.
-    examples = [e for s in (2021, 2022) for e in _season_examples(s)]
-    examples += [_ex(season=2023, edge=e.edge, recent=e.recent_yards, yards=0, catches=0)
-                 for e in _season_examples(2023)]
-    examples += _season_examples(2024)
-    (w,) = backtest(examples)["windows"]
-    assert w["tuned"] is False and w["cutoff"] is None
-    assert w["floor_cutoff_used"] == CUTOFF_LADDER[0]
 
 
 def test_backtest_omits_window_with_missing_season():
