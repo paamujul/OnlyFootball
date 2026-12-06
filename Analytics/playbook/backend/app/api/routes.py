@@ -18,6 +18,7 @@ from app.analytics.lineup_impact import lineup_impact, roster_for_side
 from app.analytics.playbook import (play_caller_for, play_caller_playbook,
                                     team_playbook)
 from app.analytics.receiving_floor_ii_model import receiving_floor_ii_report
+from app.analytics.rushing_ii_model import rushing_ii_report
 from app.analytics.receiving_floor_model import (floor_backtest, latest_season,
                                                     receiving_floor_report)
 from app.analytics.player_quarters import player_quarter_splits
@@ -179,6 +180,13 @@ def modeling_receiving_floor_ii(response: Response, db: Session = Depends(get_db
     """Top-3 receiver floors for the next 2026 week, verified on the latest weeks."""
     response.headers["Cache-Control"] = f"public, max-age={CACHE_SECONDS}"
     return receiving_floor_ii_report(db)
+
+
+@router.get("/modeling/rushing-ii")
+def modeling_rushing_ii(response: Response, db: Session = Depends(get_db)):
+    """Top-2 running backs per team: rush-yard and carry probabilities for the next 2026 week."""
+    response.headers["Cache-Control"] = f"public, max-age={CACHE_SECONDS}"
+    return rushing_ii_report(db)
 
 
 @router.get("/modeling/receiving-floor/backtest")

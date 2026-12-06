@@ -386,3 +386,28 @@ def test_receiving_floor_ii_endpoint(client):
     body = r.json()
     assert body["season"] == 2026 and body["games"] == []
     _assert_no_floor_keys(body)
+
+
+def test_rushing_ii_endpoint(client):
+    r = client.get("/api/modeling/rushing-ii")
+    assert r.status_code == 200
+    assert r.headers["Cache-Control"] == "public, max-age=300"
+    body = r.json()
+    assert set(body) == {"season", "backtest", "games", "note"}
+    assert body["season"] == 2026 and body["games"] == [] and body["backtest"] is None
+    _assert_no_floor_keys(body)
+
+
+def test_rushing_ii_endpoint_shape(client, session):
+    from tests.test_rushing_ii import _four, _game, _player, _seed
+    for pid in ("R1", "R2"):
+        _player(session, pid)
+    _seed(session, {"R1": _four(15), "R2": _four(10)})
+    _game(session, 6, "AAA", "BBB", status="scheduled")
+    session.commit()
+    body = client.get("/api/modeling/rushing-ii").json()
+    _assert_no_floor_keys(body)
+    (game,) = body["games"]
+    rb = game["rushers"][0]
+    assert set(rb) == {"player_id", "name", "team", "opponent", "slot", "edge_bin",
+                       "yard_probs", "carry_probs"}
