@@ -411,3 +411,54 @@ def test_rushing_ii_endpoint_shape(client, session):
     rb = game["rushers"][0]
     assert set(rb) == {"player_id", "name", "team", "opponent", "slot", "edge_bin",
                        "yard_probs", "carry_probs"}
+
+
+def _leg(gid, pid, market):
+    return {"game_id": gid, "player_id": pid, "market": market}
+
+
+def test_leg_results(client, session):
+    from app.db.models import Game, Player, PlayerGameStat
+    session.add_all([
+        Game(id="2026_01_BBB_AAA", season=2026, phase="reg", week=1, home_team="AAA",
+             away_team="BBB", status="final"),
+        Game(id="2026_02_BBB_AAA", season=2026, phase="reg", week=2, home_team="AAA",
+             away_team="BBB", status="scheduled"),
+        Player(id="P1", name="Pat One", position="WR", team="AAA"),
+        Player(id="P2", name="Pat Two", position="WR", team="AAA"),
+    ])
+    session.flush()
+    session.add_all([
+        PlayerGameStat(game_id="2026_01_BBB_AAA", player_id="P1", team="AAA",
+                       rec_yds=64, receptions=None, rush_yds=12, rush_att=3),
+        PlayerGameStat(game_id="2026_02_BBB_AAA", player_id="P1", team="AAA", rec_yds=99),
+    ])
+    session.commit()
+    legs = [
+        _leg("2026_02_BBB_AAA", "P1", "rec_yds"),   # pending even though a row exists
+        _leg("2026_01_BBB_AAA", "P1", "rec_yds"),   # final with a value
+        _leg("2026_01_BBB_AAA", "P1", "receptions"),  # NULL column counts as 0
+        _leg("2026_01_BBB_AAA", "P2", "rush_att"),  # final, no stat row -> null
+        _leg("2026_01_BBB_AAA", "P1", "rush_yds"),
+    ]
+    r = client.post("/api/modeling/leg-results", json=legs)
+    assert r.status_code == 200
+    assert r.headers["Cache-Control"] == "no-store"
+    body = r.json()
+    assert [(b["player_id"], b["market"], b["status"], b["value"]) for b in body] == [
+        ("P1", "rec_yds", "pending", None),
+        ("P1", "rec_yds", "final", 64),
+        ("P1", "receptions", "final", 0),
+        ("P2", "rush_att", "final", None),
+        ("P1", "rush_yds", "final", 12),
+    ]
+    assert body[0]["game_id"] == "2026_02_BBB_AAA"
+
+
+def test_leg_results_validation(client):
+    assert client.post("/api/modeling/leg-results", json=[_leg("g", "p", "bogus")]).status_code == 422
+    assert client.post("/api/modeling/leg-results", json=[_leg("g", "p", "rec_yds")] * 101).status_code == 422
+    r = client.post("/api/modeling/leg-results", json=[])
+    assert r.status_code == 200 and r.json() == []
+    # unknown game: not final, so pending
+    assert client.post("/api/modeling/leg-results", json=[_leg("nope", "p", "rec_yds")]).json()[0]["status"] == "pending"

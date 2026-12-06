@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
@@ -21,6 +22,7 @@ from app.analytics.receiving_floor_ii_model import receiving_floor_ii_report
 from app.analytics.rushing_ii_model import rushing_ii_report
 from app.analytics.receiving_floor_model import (floor_backtest, latest_season,
                                                     receiving_floor_report)
+from app.analytics.parlay_results import leg_results
 from app.analytics.player_quarters import player_quarter_splits
 from app.analytics.route_charts import player_routes
 from app.analytics.team_stats import season_team_totals, team_detail
@@ -187,6 +189,20 @@ def modeling_rushing_ii(response: Response, db: Session = Depends(get_db)):
     """Top-2 running backs per team: rush-yard and carry probabilities for the next 2026 week."""
     response.headers["Cache-Control"] = f"public, max-age={CACHE_SECONDS}"
     return rushing_ii_report(db)
+
+
+class LegQuery(BaseModel):
+    game_id: str
+    player_id: str
+    market: Literal["rec_yds", "receptions", "rush_yds", "rush_att"]
+
+
+@router.post("/modeling/leg-results")
+def modeling_leg_results(legs: Annotated[list[LegQuery], Field(max_length=100)], response: Response,
+                         db: Session = Depends(get_db)):
+    """Realized stat per parlay leg, for settling paper bets. Read-only despite POST."""
+    response.headers["Cache-Control"] = "no-store"
+    return leg_results(db, [leg.model_dump() for leg in legs])
 
 
 @router.get("/modeling/receiving-floor/backtest")
