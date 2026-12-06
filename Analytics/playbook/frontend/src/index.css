@@ -476,6 +476,8 @@ table.data td.dm-p:has(.dm-tile) { padding: 0; }
 .pk-kind { text-transform: capitalize; font-weight: 600; }
 .pk-leg { font-size: 12.5px; color: var(--ink-2); }
 .pk-hist td { vertical-align: top; }
+/* money must not break after its sign ("−" on one line, "$10.00" on the next) */
+.pk-hist td:not(:first-child) { white-space: nowrap; }
 .pk-chip {
   display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 600;
   border: 1px solid var(--border); color: var(--ink-2); text-transform: lowercase;
