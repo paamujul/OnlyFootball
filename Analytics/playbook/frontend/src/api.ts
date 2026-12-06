@@ -424,6 +424,25 @@ async function get<T>(path: string, opts: GetOptions = {}): Promise<T> {
   }
 }
 
+export interface LegQuery { game_id: string; player_id: string; market: 'rec_yds' | 'receptions' | 'rush_yds' | 'rush_att' }
+export interface LegResultRow extends LegQuery { status: 'pending' | 'final'; value: number | null }
+
+// read-only POST (the body is a list too long for a query string): no retries, settlement is user-triggered
+async function postJson<T>(path: string, body: unknown, timeoutMs: number = TIMEOUT_MS): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const r = await fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), signal: controller.signal,
+    });
+    if (!r.ok) throw new ApiError(r.status, r.statusText);
+    return await r.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface HeatmapAdvantage {
   score: number;
   tier: 'strong_offense' | 'lean_offense' | 'neutral' | 'lean_defense' | 'strong_defense';
@@ -677,6 +696,8 @@ export const api = {
     get<ReceivingFloorBacktest>(`/api/modeling/receiving-floor/backtest?season=${season}`, COLD_REQUEST),
   receivingFloorII: () =>
     get<ReceivingFloorIIReport>('/api/modeling/receiving-floor-ii', COLD_REQUEST),
+  legResults: (legs: LegQuery[]) =>
+    postJson<LegResultRow[]>('/api/modeling/leg-results', legs),
   rushingII: () =>
     get<RushingIIReport>('/api/modeling/rushing-ii', COLD_REQUEST),
   heatmapMatchup: (teamA: string, teamB: string, season: number, phase: string, games: number = 4) =>
