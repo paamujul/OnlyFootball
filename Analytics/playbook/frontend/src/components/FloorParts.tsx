@@ -1,5 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- shared helpers live beside the components that use them */
 import type { CalibrationBucket } from '../api'
+import { useParlay, legId } from '../parlay'
+import type { Leg, Market } from '../parlay'
 
 export const YARDS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 export const CATCHES = [2, 3, 4, 5, 6, 7, 8]
@@ -38,15 +40,44 @@ export const pct = (p: number | null | undefined, d = 0) => {
 }
 const rawPct = (p: number) => `${Math.round(p * 100)}%`
 
-export function Cell({ p }: { p: number | undefined }) {
-  // tint is decoration only; the percent text carries the value
-  const tint = p == null ? 'transparent' : `color-mix(in oklab, var(--series-1) ${Math.round(p * 38)}%, transparent)`
-  return <td className="dm-p" style={{ background: tint }}>{pct(p)}</td>
+const MODE_MARKET: Record<RowMode, Market> = {
+  yards: 'rec_yds', catches: 'receptions', rush_yards: 'rush_yds', carries: 'rush_att',
+}
+const MARKET_LABEL: Record<Market, string> = {
+  rec_yds: 'receiving yards', receptions: 'catches', rush_yds: 'rushing yards', rush_att: 'carries',
 }
 
-// gameId rides along so a cell can name its player and game (tiles become selectable later)
-export function Row({ r, mode, gameId }: { r: RowPlayer; mode: RowMode; gameId?: string }) {
+// a selectable tile; the td keeps the tint, the button fills it and carries the toggle
+export function Cell({ p, leg }: { p: number | undefined; leg?: Leg }) {
+  const { toggleLeg, isSelected } = useParlay()
+  // tint is decoration only; the percent text carries the value
+  const tint = p == null ? 'transparent' : `color-mix(in oklab, var(--series-1) ${Math.round(p * 38)}%, transparent)`
+  if (!leg || p == null) return <td className="dm-p" style={{ background: tint }}>{pct(p)}</td>
+  const on = isSelected(leg.id)
+  return (
+    <td className="dm-p" style={{ background: tint }}>
+      <button
+        type="button"
+        className={`dm-tile${on ? ' on' : ''}`}
+        aria-pressed={on}
+        aria-label={`Select ${leg.name} ${leg.threshold}+ ${MARKET_LABEL[leg.market]}, model ${pct(p)}`}
+        onClick={() => toggleLeg(leg)}
+      >
+        <span className="dm-tile-check" aria-hidden="true">{on ? '✓' : ''}</span>
+        {pct(p)}
+      </button>
+    </td>
+  )
+}
+
+export function Row({ r, mode, gameId, week }: { r: RowPlayer; mode: RowMode; gameId?: string; week?: number }) {
   const probs = r[MODE_PROBS[mode]] ?? {}
+  const market = MODE_MARKET[mode]
+  const legFor = (t: number, p: number | undefined): Leg | undefined =>
+    gameId == null || week == null || p == null ? undefined : {
+      id: legId(gameId, r.player_id, market, t), market, threshold: t, player_id: r.player_id,
+      name: r.name, team: r.team, opponent: r.opponent, game_id: gameId, week, model_p: p,
+    }
   return (
     <tr data-game={gameId} data-player={r.player_id}>
       <th scope="row" style={{ textAlign: 'left', fontWeight: 600 }}>
@@ -55,7 +86,7 @@ export function Row({ r, mode, gameId }: { r: RowPlayer; mode: RowMode; gameId?:
         <div className="dm-sub">{r.team} vs {r.opponent}</div>
       </th>
       <td><span className={`dm-tag ${r.edge_bin}`}>{r.edge_bin}</span></td>
-      {MODE_COLS[mode].map((t) => <Cell key={t} p={probs[String(t)]} />)}
+      {MODE_COLS[mode].map((t) => <Cell key={t} p={probs[String(t)]} leg={legFor(t, probs[String(t)])} />)}
     </tr>
   )
 }

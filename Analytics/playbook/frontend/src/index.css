@@ -415,3 +415,31 @@ h2.section small { font-weight: 400; }
 .dm-bt { margin-top: var(--s-5, 36px); border-top: 1px solid var(--grid); padding-top: var(--s-3, 16px); }
 .dm-bt details { margin: 6px 0 12px; }
 .dm-bt summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+
+/* --- selectable probability tiles and the parlay slip bar ---------------------- */
+table.data td.dm-p:has(.dm-tile) { padding: 0; }
+.dm-tile {
+  display: flex; align-items: center; justify-content: flex-end; gap: 4px;
+  width: 100%; min-height: 34px; padding: 6px 10px; box-sizing: border-box;
+  /* the ring is an inset shadow so selecting never shifts layout */
+  border: 0; border-radius: 0; background: transparent; color: inherit;
+  font: inherit; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.dm-tile:hover { box-shadow: inset 0 0 0 1px var(--series-1); }
+.dm-tile.on { box-shadow: inset 0 0 0 2px var(--series-1); font-weight: 700; }
+.dm-tile:focus-visible { outline: 2px solid var(--focus); outline-offset: -4px; }
+.dm-tile-check { display: inline-block; width: 1em; text-align: center; color: var(--series-1); font-weight: 700; }
+
+.slip-bar {
+  position: sticky; bottom: 0; z-index: 5; margin-top: var(--s-4);
+  display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); flex-wrap: wrap;
+  padding: var(--s-2) var(--s-3); background: var(--page); border-top: 1px solid var(--border);
+  font-size: 13.5px; font-variant-numeric: tabular-nums;
+}
+.slip-actions { display: flex; align-items: center; gap: var(--s-3); }
+.slip-actions a { color: var(--series-1); font-weight: 600; }
+.slip-actions button {
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface);
+  color: var(--ink); font: inherit; padding: 3px 10px; cursor: pointer;
+}
+.slip-actions button:hover { border-color: var(--series-1); }

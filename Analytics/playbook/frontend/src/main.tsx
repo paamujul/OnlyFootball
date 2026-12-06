@@ -4,6 +4,7 @@ import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom'
 import './index.css'
 import App from './App'
 import { SeasonProvider } from './state'
+import { ParlayProvider } from './parlay'
 import TeamPage from './pages/TeamPage'
 import PlayerPage from './pages/PlayerPage'
 import ComparePage from './pages/ComparePage'
@@ -37,7 +38,9 @@ const router = createBrowserRouter([
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <SeasonProvider>
-      <RouterProvider router={router} />
+      <ParlayProvider>
+        <RouterProvider router={router} />
+      </ParlayProvider>
     </SeasonProvider>
   </StrictMode>,
 )

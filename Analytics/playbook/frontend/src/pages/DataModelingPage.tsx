@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { ReceivingFloorBacktest, ReceivingFloorReport } from '../api'
 import { useSeason } from '../state'
+import SlipBar from '../components/SlipBar'
 import { YARDS, CATCHES, friendlyError, Row, Calibration } from '../components/FloorParts'
 
 type ReportRes = { key: string; report: ReceivingFloorReport } | { key: string; error: string }
@@ -68,7 +69,7 @@ export default function DataModelingPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {g.receivers.map((r) => <Row key={r.player_id} r={r} mode={mode} />)}
+                    {g.receivers.map((r) => <Row key={r.player_id} r={r} mode={mode} gameId={g.game_id} week={g.week} />)}
                   </tbody>
                 </table>
               </div>
@@ -106,6 +107,7 @@ export default function DataModelingPage() {
         <span className="sub">Chance each receiver clears a yardage or catch number, from a Naive Bayes model. The numbers depend only on matchup tier (3) and recent-form tier (4), so receivers in the same group show the same numbers.</span>
       </div>
       {body}
+      <SlipBar />
     </div>
   )
 }

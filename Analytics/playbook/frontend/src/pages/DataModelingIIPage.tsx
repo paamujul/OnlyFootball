@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import type { ReceivingFloorIIReport, RushingIIReport } from '../api'
+import SlipBar from '../components/SlipBar'
 import { MODE_COLS, friendlyError, Row, Calibration } from '../components/FloorParts'
 import type { RowMode } from '../components/FloorParts'
 
@@ -84,7 +85,7 @@ export default function DataModelingIIPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {g.players.map((r) => <Row key={r.player_id} r={r} mode={mode} gameId={g.game_id} />)}
+                    {g.players.map((r) => <Row key={r.player_id} r={r} mode={mode} gameId={g.game_id} week={g.week} />)}
                   </tbody>
                 </table>
               </div>
@@ -125,6 +126,7 @@ export default function DataModelingIIPage() {
         </div>
       </div>
       {body}
+      <SlipBar />
     </div>
   )
 }
