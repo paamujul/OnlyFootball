@@ -1,8 +1,32 @@
 /* eslint-disable react-refresh/only-export-components -- shared helpers live beside the components that use them */
-import type { ReceivingFloorReceiver, CalibrationBucket } from '../api'
+import type { CalibrationBucket } from '../api'
 
 export const YARDS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 export const CATCHES = [2, 3, 4, 5, 6, 7, 8]
+export const RUSH_YARDS = YARDS
+export const CARRIES = [5, 10, 15, 20, 25]
+
+export type RowMode = 'yards' | 'catches' | 'rush_yards' | 'carries'
+// which probability map and thresholds each mode shows
+export const MODE_COLS: Record<RowMode, number[]> = {
+  yards: YARDS, catches: CATCHES, rush_yards: RUSH_YARDS, carries: CARRIES,
+}
+const MODE_PROBS = {
+  yards: 'yard_probs', catches: 'catch_probs', rush_yards: 'yard_probs', carries: 'carry_probs',
+} as const
+
+// the fields every table row needs, whichever report it came from
+export interface RowPlayer {
+  player_id: string
+  name: string
+  team: string
+  opponent: string
+  edge_bin: 'tough' | 'neutral' | 'soft'
+  slot?: number
+  yard_probs: Record<string, number>
+  catch_probs?: Record<string, number>
+  carry_probs?: Record<string, number>
+}
 
 // a model probability is never certain: cap the display at >99% / <1%
 export const pct = (p: number | null | undefined, d = 0) => {
@@ -20,20 +44,18 @@ export function Cell({ p }: { p: number | undefined }) {
   return <td className="dm-p" style={{ background: tint }}>{pct(p)}</td>
 }
 
-export function Row({ r, mode }: { r: ReceivingFloorReceiver; mode: 'yards' | 'catches' }) {
+// gameId rides along so a cell can name its player and game (tiles become selectable later)
+export function Row({ r, mode, gameId }: { r: RowPlayer; mode: RowMode; gameId?: string }) {
+  const probs = r[MODE_PROBS[mode]] ?? {}
   return (
-    <tr>
+    <tr data-game={gameId} data-player={r.player_id}>
       <th scope="row" style={{ textAlign: 'left', fontWeight: 600 }}>
         {r.slot != null && <span className="dm-sub" style={{ marginRight: 6 }}>#{r.slot}</span>}
         {r.name}
         <div className="dm-sub">{r.team} vs {r.opponent}</div>
       </th>
       <td><span className={`dm-tag ${r.edge_bin}`}>{r.edge_bin}</span></td>
-      {mode === 'yards' ? (
-        YARDS.map((y) => <Cell key={y} p={r.yard_probs[String(y)]} />)
-      ) : (
-        CATCHES.map((c) => <Cell key={c} p={r.catch_probs[String(c)]} />)
-      )}
+      {MODE_COLS[mode].map((t) => <Cell key={t} p={probs[String(t)]} />)}
     </tr>
   )
 }

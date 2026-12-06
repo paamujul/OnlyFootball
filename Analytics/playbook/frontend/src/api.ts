@@ -374,6 +374,37 @@ export interface ReceivingFloorIIReport {
   note: string
 }
 
+export interface RushingIIRusher {
+  player_id: string
+  name: string
+  team: string
+  opponent: string
+  slot: number
+  edge_bin: 'tough' | 'neutral' | 'soft'
+  yard_probs: Record<string, number>
+  carry_probs: Record<string, number>
+}
+export interface RushingIIGame {
+  game_id: string
+  week: number
+  home: string
+  away: string
+  rushers: RushingIIRusher[]
+}
+export interface RushingIIBacktest {
+  games: number
+  calibration: { yards: CalibrationBucket[]; carries: CalibrationBucket[] }
+  train_weeks: number[]
+  tune_weeks: number[]
+  test_weeks: number[]
+}
+export interface RushingIIReport {
+  season: number
+  backtest: RushingIIBacktest | null
+  games: RushingIIGame[]
+  note: string
+}
+
 interface GetOptions { timeoutMs?: number; retries?: number }
 
 // The first request after each hourly cache expiry computes the model (about 8 s locally).
@@ -646,6 +677,8 @@ export const api = {
     get<ReceivingFloorBacktest>(`/api/modeling/receiving-floor/backtest?season=${season}`, COLD_REQUEST),
   receivingFloorII: () =>
     get<ReceivingFloorIIReport>('/api/modeling/receiving-floor-ii', COLD_REQUEST),
+  rushingII: () =>
+    get<RushingIIReport>('/api/modeling/rushing-ii', COLD_REQUEST),
   heatmapMatchup: (teamA: string, teamB: string, season: number, phase: string, games: number = 4) =>
     get<MatchupHeatmap>(`/api/heatmap/matchup?teamA=${teamA}&teamB=${teamB}&season=${season}&phase=${phase}&games=${games}`),
   redzoneMatchup: (teamA: string, teamB: string, season: number, phase: string, games: number = 16) =>
